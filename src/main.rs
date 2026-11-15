@@ -663,6 +663,9 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
             writeln!(w, "REDOXFS_PASSWORD_SIZE={:016x}", password.len()).unwrap();
         }
 
+        #[cfg(target_os = "uefi")]
+        writeln!(w, "EFI_RUNTIME_SERVICES={:016x}", os::efi_runtime_services()).unwrap();
+
         #[cfg(target_arch = "riscv64")]
         {
             let boot_hartid = os::efi_get_boot_hartid()

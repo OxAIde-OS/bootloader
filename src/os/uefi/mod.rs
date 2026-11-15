@@ -33,6 +33,13 @@ mod video_mode;
 #[cfg(target_arch = "riscv64")]
 pub use arch::efi_get_boot_hartid;
 
+/// Address of the UEFI Runtime Services table, passed to the kernel so it can
+/// reset through ResetSystem (the only reset that works on a Surface Pro 3).
+/// SetVirtualAddressMap uses an identity map, so the address stays valid.
+pub fn efi_runtime_services() -> usize {
+    std::system_table().RuntimeServices as *const _ as usize
+}
+
 pub(crate) fn page_size() -> usize {
     // EDK2 always uses 4096 as the page size
     4096
