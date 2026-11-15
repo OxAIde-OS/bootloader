@@ -35,6 +35,69 @@ unsafe fn dump_page_tables(table_phys: u64, table_virt: u64, table_level: u64) {
     }
 }
 
+
+/// Clean and invalidate every data/unified cache level up to the Level of
+/// Coherency by set/way, then invalidate the instruction caches. Used right
+/// before the bootloader turns the EL1 MMU off (or drops from EL2 to an EL1
+/// whose MMU is off): everything written so far with caches on (page tables,
+/// kernel image, initfs, the stack the code after the switch reloads from)
+/// must be in RAM, and no stale lines may survive. Firmware running with
+/// caches enabled (U-Boot at EL2 on real boards) otherwise leaves the kernel
+/// and the page tables only in the cache; QEMU does not model caches.
+/// Algorithm per the Arm ARM (DC CISW over CLIDR_EL1/CCSIDR_EL1).
+/// Clobbers x0-x11.
+macro_rules! dcache_clean_invalidate_all_asm {
+    () => {
+        "
+        dsb sy
+        mrs x0, clidr_el1
+        and x3, x0, #0x07000000
+        lsr x3, x3, #23
+        cbz x3, 15f
+        mov x10, #0
+    10:
+        add x2, x10, x10, lsr #1
+        lsr x1, x0, x2
+        and x1, x1, #7
+        cmp x1, #2
+        b.lt 14f
+        msr csselr_el1, x10
+        isb
+        mrs x1, ccsidr_el1
+        and x2, x1, #7
+        add x2, x2, #4
+        mov x4, #0x3ff
+        and x4, x4, x1, lsr #3
+        clz w5, w4
+        mov x7, #0x7fff
+        and x7, x7, x1, lsr #13
+    11:
+        mov x9, x4
+    12:
+        lsl x6, x9, x5
+        orr x11, x10, x6
+        lsl x6, x7, x2
+        orr x11, x11, x6
+        dc cisw, x11
+        subs x9, x9, #1
+        b.ge 12b
+        subs x7, x7, #1
+        b.ge 11b
+    14:
+        add x10, x10, #2
+        cmp x3, x10
+        b.gt 10b
+    15:
+        mov x10, #0
+        msr csselr_el1, x10
+        dsb sy
+        ic iallu
+        dsb sy
+        isb
+        "
+    };
+}
+
 unsafe extern "C" fn kernel_entry(
     page_phys: usize,
     stack: u64,
@@ -111,13 +174,17 @@ unsafe extern "C" fn kernel_entry(
                 in(reg) 0x3C5 as u64
             );
 
-            // Switch to EL1
+            // Write back and drop all cached data, then switch to EL1 (its
+            // MMU and caches are off until we enable them below).
             asm!(
-                "adr {0}, 1f",
-                "msr elr_el2, {0}",
+                dcache_clean_invalidate_all_asm!(),
+                "adr x12, 1f",
+                "msr elr_el2, x12",
                 "eret",
                 "1:",
-                out(reg) _
+                out("x0") _, out("x1") _, out("x2") _, out("x3") _, out("x4") _,
+                out("x5") _, out("x6") _, out("x7") _, out("x9") _, out("x10") _,
+                out("x11") _, out("x12") _,
             );
         } else if currentel == (1 << 2) {
             // Already in EL1
@@ -128,7 +195,14 @@ unsafe extern "C" fn kernel_entry(
             }
         }
 
-        // Disable MMU
+        // Disable MMU (after writing back and dropping all cached data: with
+        // the MMU off, accesses bypass the caches)
+        asm!(
+            dcache_clean_invalidate_all_asm!(),
+            out("x0") _, out("x1") _, out("x2") _, out("x3") _, out("x4") _,
+            out("x5") _, out("x6") _, out("x7") _, out("x9") _, out("x10") _,
+            out("x11") _,
+        );
         asm!(
             "mrs {0}, sctlr_el1", // Read system control register
             "bic {0}, {0}, 1", // Clear MMU enable bit
