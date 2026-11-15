@@ -123,6 +123,9 @@ pub struct KernelArgs {
     bootstrap_size: u64,
 }
 
+/// Seconds the resolution menu waits before booting the default mode.
+const AUTOBOOT_SECS: usize = 5;
+
 fn select_mode(
     os: &impl Os,
     output_i: usize,
@@ -178,12 +181,16 @@ fn select_mode(
         println!("Press l to  enable live mode");
     }
     println!("Press e to edit boot environment");
+    println!("Booting the highlighted mode in {} s unless a key is pressed", AUTOBOOT_SECS);
     println!();
     print!(" ");
 
     let (off_x, off_y) = os.get_text_position();
     let rows = 12;
     let mut mode_opt = None;
+    // Unattended boot: the first wait times out and boots the highlighted
+    // (best) mode. Any key cancels the countdown.
+    let mut autoboot = true;
     while !modes.is_empty() {
         let mut row = 0;
         let mut col = 0;
@@ -202,7 +209,13 @@ fn select_mode(
         }
 
         // Read keypress
-        match os.get_key() {
+        let key = if autoboot {
+            autoboot = false;
+            os.get_key_timeout(AUTOBOOT_SECS * 1000).unwrap_or(OsKey::Enter)
+        } else {
+            os.get_key()
+        };
+        match key {
             OsKey::Left => {
                 if let Some(mut mode_i) = modes.iter().position(|x| x.0.id == selected) {
                     if mode_i < rows {

@@ -111,6 +111,12 @@ pub trait Os {
 
     fn get_key(&self) -> OsKey;
 
+    /// Wait up to `ms` milliseconds for a key; `None` on timeout. The default
+    /// waits indefinitely (BIOS).
+    fn get_key_timeout(&self, _ms: usize) -> Option<OsKey> {
+        Some(self.get_key())
+    }
+
     fn clear_text(&self);
     fn get_text_position(&self) -> (usize, usize);
     fn set_text_position(&self, x: usize, y: usize);

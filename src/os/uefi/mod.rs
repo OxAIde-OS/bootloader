@@ -318,21 +318,30 @@ impl Os for OsEfi {
         })
         .unwrap();
 
-        match key.ScanCode {
-            0 => match key.UnicodeChar {
-                8 => OsKey::Backspace,
-                13 => OsKey::Enter,
-                w => match char::from_u32(w as u32) {
-                    Some(c) => OsKey::Char(c),
-                    None => OsKey::Other,
-                },
-            },
-            1 => OsKey::Up,
-            2 => OsKey::Down,
-            3 => OsKey::Right,
-            4 => OsKey::Left,
-            8 => OsKey::Delete,
-            _ => OsKey::Other,
+        key_to_os_key(&key)
+    }
+
+    fn get_key_timeout(&self, ms: usize) -> Option<OsKey> {
+        // Poll instead of WaitForEvent so the wait can time out.
+        let mut waited = 0;
+        loop {
+            let mut key = TextInputKey {
+                ScanCode: 0,
+                UnicodeChar: 0,
+            };
+            match status_to_result((self.st.ConsoleIn.ReadKeyStroke)(
+                self.st.ConsoleIn,
+                &mut key,
+            )) {
+                Ok(_) => return Some(key_to_os_key(&key)),
+                Err(Status::NOT_READY) => {}
+                Err(_) => return Some(OsKey::Other),
+            }
+            if waited >= ms {
+                return None;
+            }
+            let _ = (self.st.BootServices.Stall)(20_000);
+            waited += 20;
         }
     }
 
@@ -360,6 +369,25 @@ impl Os for OsEfi {
     fn set_text_highlight(&self, highlight: bool) {
         let attr = if highlight { 0x70 } else { 0x07 };
         status_to_result((self.st.ConsoleOut.SetAttribute)(self.st.ConsoleOut, attr)).unwrap();
+    }
+}
+
+fn key_to_os_key(key: &TextInputKey) -> OsKey {
+    match key.ScanCode {
+        0 => match key.UnicodeChar {
+            8 => OsKey::Backspace,
+            13 => OsKey::Enter,
+            w => match char::from_u32(w as u32) {
+                Some(c) => OsKey::Char(c),
+                None => OsKey::Other,
+            },
+        },
+        1 => OsKey::Up,
+        2 => OsKey::Down,
+        3 => OsKey::Right,
+        4 => OsKey::Left,
+        8 => OsKey::Delete,
+        _ => OsKey::Other,
     }
 }
 
