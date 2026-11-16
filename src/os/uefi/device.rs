@@ -145,6 +145,7 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
     }
 
     // Get all block I/O handles along with their block I/O implementations and device paths
+    println!("   listing block devices");
     let handles = match DiskEfi::locate_handle() {
         Ok(ok) => ok,
         Err(err) => {
@@ -166,6 +167,15 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
             }
         };
 
+        println!(
+            "   block device {:?}: present {} partition {} block size {} last block {} io align {}",
+            handle,
+            disk.0.Media.MediaPresent,
+            disk.0.Media.LogicalPartition,
+            disk.0.Media.BlockSize,
+            disk.0.Media.LastBlock,
+            disk.0.Media.IoAlign
+        );
         if !disk.0.Media.MediaPresent {
             continue;
         }

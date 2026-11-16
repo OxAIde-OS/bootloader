@@ -197,19 +197,23 @@ impl Os for OsEfi {
         // Search for RedoxFS on disks in prioritized order
         println!("Looking for RedoxFS:");
         for device in disk_device_priority() {
+            // Printed, not logged: on boards without a serial console the
+            // screen is the only way to see which device a hang is on.
             if let Some(file_path) = device.file_path {
-                log::debug!(
+                println!(
                     " - {}\\{}",
                     device_path_to_string(device.device_path.0),
                     file_path
                 );
             } else {
-                log::debug!(" - {}", device_path_to_string(device.device_path.0));
+                println!(" - {}", device_path_to_string(device.device_path.0));
             }
 
             let block = device.partition_offset / redoxfs::BLOCK_SIZE;
 
-            match redoxfs::FileSystem::open(device.disk, password_opt, Some(block), false) {
+            let result = redoxfs::FileSystem::open(device.disk, password_opt, Some(block), false);
+            println!("   at block {}: {}", block, if result.is_ok() { "RedoxFS" } else { "no" });
+            match result {
                 Ok(ok) => return Ok(ok),
                 Err(err) => match err.errno {
                     // Ignore header not found error
