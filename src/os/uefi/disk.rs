@@ -71,7 +71,13 @@ impl Disk for DiskEfi {
 
             // Use aligned buffer if necessary
             let mut ptr = buffer.as_mut_ptr();
-            if self.0.Media.IoAlign != 0 {
+            // Always read through the page-aligned buffer when the read fits:
+            // the Raspberry Pi 4 UEFI firmware reports IoAlign 0 on its SD
+            // partitions but took a synchronous exception inside ReadBlocks
+            // when handed a heap buffer (0x...f8, 8-byte aligned).
+            if buffer.len() <= self.1.len() {
+                ptr = self.1.as_mut_ptr();
+            } else if self.0.Media.IoAlign != 0 {
                 if (ptr as usize) % (self.0.Media.IoAlign as usize) != 0 {
                     if buffer.len() <= self.1.len() {
                         ptr = self.1.as_mut_ptr();
