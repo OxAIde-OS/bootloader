@@ -64,19 +64,20 @@ pub(crate) fn find_dtb(os: &impl Os) -> Option<(u64, u64)> {
     // Firmware that publishes only ACPI but still has the board's device tree
     // in memory. Raspberry Pi 4 UEFI (pftf): its config.txt has the VideoCore
     // firmware load the board DTB, with the board fixups applied, at
-    // device_tree_address=0x1f0000; in its default ACPI mode it is not
-    // installed as a configuration table. parse_dtb checks the FDT magic.
+    // device_tree_address (0x3e0000 since RPI_EFI.fd outgrew 2 MiB, 0x1f0000
+    // before); in its default ACPI mode it is not installed as a
+    // configuration table. Only addresses holding the FDT magic are used.
     #[cfg(target_arch = "aarch64")]
     for cfg_table in cfg_tables.iter() {
         if cfg_table.VendorGuid == SMBIOS3_TABLE_GUID {
             let addr = cfg_table.VendorTable;
             if let Ok(sys) = find_smbios3_system(addr as *const u8) {
-                let get_dtb_addr = match (sys.manufacturer, sys.product) {
-                    ("QEMU", _) if sys.version.starts_with("virt") => Some(0x4000_0000usize),
-                    (_, product) if product.starts_with("Raspberry Pi 4") => Some(0x1f_0000usize),
-                    _ => None,
+                let candidates: &[usize] = match (sys.manufacturer, sys.product) {
+                    ("QEMU", _) if sys.version.starts_with("virt") => &[0x4000_0000],
+                    (_, product) if product.starts_with("Raspberry Pi 4") => &[0x3e_0000, 0x1f_0000],
+                    _ => &[],
                 };
-                if let Some(dtb_addr) = get_dtb_addr {
+                for &dtb_addr in candidates {
                     if unsafe { BE::read_u32(slice::from_raw_parts(dtb_addr as *const u8, 4)) }
                         == 0xd00d_feed
                     {
