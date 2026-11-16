@@ -98,7 +98,7 @@ impl Disk for DiskEfi {
 
             // The first reads only: enough to see a hang/crash in the RedoxFS
             // search on screen without slowing the kernel/initfs load.
-            static TRACE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(24);
+            static TRACE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(4);
             let trace = TRACE
                 .fetch_update(core::sync::atomic::Ordering::Relaxed, core::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1))
                 .is_ok();
