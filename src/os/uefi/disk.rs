@@ -90,7 +90,20 @@ impl Disk for DiskEfi {
             let block_size = self.0.Media.BlockSize as u64;
             let lba = block * BLOCK_SIZE / block_size;
 
-            match (self.0.ReadBlocks)(self.0, self.0.Media.MediaId, lba, buffer.len(), ptr) {
+            // The first reads only: enough to see a hang/crash in the RedoxFS
+            // search on screen without slowing the kernel/initfs load.
+            static TRACE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(24);
+            let trace = TRACE
+                .fetch_update(core::sync::atomic::Ordering::Relaxed, core::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_ok();
+            if trace {
+                println!("     read block {} lba {} len {:#x} buf {:p}", block, lba, buffer.len(), ptr);
+            }
+            let status = (self.0.ReadBlocks)(self.0, self.0.Media.MediaId, lba, buffer.len(), ptr);
+            if trace {
+                println!("     read status {:?}", status);
+            }
+            match status {
                 status if status.is_success() => {
                     // Copy to original buffer if using aligned buffer
                     if ptr != buffer.as_mut_ptr() {

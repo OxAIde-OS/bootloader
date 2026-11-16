@@ -105,7 +105,14 @@ pub struct DiskDevice {
 pub fn disk_device_priority() -> Vec<DiskDevice> {
     // Get the handle of the partition this program was loaded from, which should be the ESP
     let esp_handle = match LoadedImage::handle_protocol(std::handle()) {
-        Ok(loaded_image) => loaded_image.0.DeviceHandle,
+        Ok(loaded_image) => {
+            // Lets an exception address on screen be mapped to the binary.
+            println!(
+                "   bootloader image at {:#x}, {:#x} bytes",
+                loaded_image.0.ImageBase, loaded_image.0.ImageSize
+            );
+            loaded_image.0.DeviceHandle
+        }
         Err(err) => {
             log::warn!("Failed to find LoadedImage protocol: {:?}", err);
             return Vec::new();
