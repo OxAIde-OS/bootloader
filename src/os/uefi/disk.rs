@@ -36,7 +36,17 @@ impl redoxfs::Disk for DiskOrFileEfi {
     }
 }
 
-pub struct DiskEfi(pub &'static mut UefiBlockIo, &'static mut [u8]);
+/// A partition's whole-disk parent: partition reads go through the parent's
+/// BlockIo with an absolute offset, instead of through the firmware's
+/// partition layer (see device.rs).
+#[derive(Clone, Copy)]
+pub struct ParentDisk {
+    pub io: *mut UefiBlockIo,
+    /// Partition start in bytes from the start of the parent disk.
+    pub start_bytes: u64,
+}
+
+pub struct DiskEfi(pub &'static mut UefiBlockIo, &'static mut [u8], pub Option<ParentDisk>);
 
 impl Protocol<UefiBlockIo> for DiskEfi {
     fn guid() -> Guid {
@@ -46,11 +56,61 @@ impl Protocol<UefiBlockIo> for DiskEfi {
     fn new(inner: &'static mut UefiBlockIo) -> Self {
         // Hack to get aligned buffer
         let block = unsafe {
-            let ptr = super::alloc_zeroed_page_aligned(RECORD_SIZE as usize);
+            let ptr = super::alloc_zeroed_page_aligned_low(RECORD_SIZE as usize);
             slice::from_raw_parts_mut(ptr, RECORD_SIZE as usize)
         };
 
-        Self(inner, block)
+        Self(inner, block, None)
+    }
+}
+
+impl DiskEfi {
+    /// Read through the parent disk's BlockIo: absolute byte offset, always
+    /// into the (low, page-aligned) bounce buffer, in whole media blocks.
+    unsafe fn read_via_parent(
+        &mut self,
+        parent: ParentDisk,
+        block: u64,
+        buffer: &mut [u8],
+    ) -> Result<usize> {
+        unsafe {
+            let io = &mut *parent.io;
+            let bs = io.Media.BlockSize as u64;
+            let mut byte = parent.start_bytes + block * BLOCK_SIZE;
+            let mut done = 0usize;
+            while done < buffer.len() {
+                // Start on a media block boundary, read whole blocks.
+                let skip = (byte % bs) as usize;
+                let lba = byte / bs;
+                let want = buffer.len() - done;
+                let max_chunk = (self.1.len() / bs as usize) * bs as usize;
+                let len = (skip + want).div_ceil(bs as usize) * bs as usize;
+                let len = len.min(max_chunk);
+                if len == 0 {
+                    return Err(Error::new(EINVAL));
+                }
+                static TRACE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(4);
+                let trace = TRACE
+                    .fetch_update(core::sync::atomic::Ordering::Relaxed, core::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1))
+                    .is_ok();
+                if trace {
+                    println!("     parent read lba {} len {:#x} buf {:p}", lba, len, self.1.as_ptr());
+                }
+                let status = (io.ReadBlocks)(io, io.Media.MediaId, lba, len, self.1.as_mut_ptr());
+                if trace {
+                    println!("     read status {:?}", status);
+                }
+                if !status.is_success() {
+                    println!("DiskEfi::read_at (parent) lba {} failed: {:?}", lba, status);
+                    return Err(Error::new(EIO));
+                }
+                let n = (len - skip).min(want);
+                buffer[done..done + n].copy_from_slice(&self.1[skip..skip + n]);
+                done += n;
+                byte += n as u64;
+            }
+            Ok(buffer.len())
+        }
     }
 }
 
@@ -67,6 +127,10 @@ impl Disk for DiskEfi {
                         return Ok(buffer.len());
                     }
                 }
+            }
+
+            if let Some(parent) = self.2 {
+                return self.read_via_parent(parent, block, buffer);
             }
 
             // Use aligned buffer if necessary

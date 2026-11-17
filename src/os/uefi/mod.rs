@@ -45,6 +45,33 @@ pub(crate) fn page_size() -> usize {
     4096
 }
 
+/// Like `alloc_zeroed_page_aligned`, but the pages end below 1 GiB on aarch64
+/// (the Raspberry Pi 4's SD controller can only DMA into the first GiB; the
+/// firmware reads into whatever buffer it is given). Falls back to the
+/// ordinary allocation if that fails.
+pub(crate) fn alloc_zeroed_page_aligned_low(size: usize) -> *mut u8 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        assert!(size != 0);
+        let page_size = page_size();
+        let pages = size.div_ceil(page_size);
+        let mut ptr = 0x3FFF_FFFF;
+        let status = (std::system_table().BootServices.AllocatePages)(
+            1, // AllocateMaxAddress
+            MemoryType::EfiRuntimeServicesData,
+            pages,
+            &mut ptr,
+        );
+        if status.is_success() && ptr != 0 {
+            let ptr = ptr as *mut u8;
+            unsafe { ptr::write_bytes(ptr, 0, pages * page_size) };
+            return ptr;
+        }
+        println!("   no memory below 1 GiB for the disk buffer ({:?})", status);
+    }
+    alloc_zeroed_page_aligned(size)
+}
+
 pub(crate) fn alloc_zeroed_page_aligned(size: usize) -> *mut u8 {
     assert!(size != 0);
 

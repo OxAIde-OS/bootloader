@@ -213,6 +213,40 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
         });
     }
 
+    // Partitions: read through the whole-disk parent (see disk.rs).
+    for i in 0..devices.len() {
+        let Some(start_lba) = harddrive_partition_start(devices[i].device_path.0) else {
+            continue;
+        };
+        if !matches!(&devices[i].disk, DiskOrFileEfi::Disk(d) if d.0.Media.LogicalPartition) {
+            continue;
+        }
+        let parent = (0..devices.len()).find(|&j| {
+            j != i
+                && matches!(
+                    device_path_relation(devices[j].device_path.0, devices[i].device_path.0),
+                    DevicePathRelation::Parent(0)
+                )
+                && matches!(&devices[j].disk, DiskOrFileEfi::Disk(d) if !d.0.Media.LogicalPartition)
+        });
+        let Some(j) = parent else {
+            println!("   {:?}: no parent disk, reading through the partition", devices[i].handle);
+            continue;
+        };
+        let (io, bs) = match &mut devices[j].disk {
+            DiskOrFileEfi::Disk(d) => (&mut *d.0 as *mut _, d.0.Media.BlockSize as u64),
+            _ => continue,
+        };
+        let start_bytes = start_lba * bs;
+        println!(
+            "   {:?}: using parent disk at LBA {} ({:?})",
+            devices[i].handle, start_lba, devices[j].handle
+        );
+        if let DiskOrFileEfi::Disk(d) = &mut devices[i].disk {
+            d.2 = Some(super::disk::ParentDisk { io, start_bytes });
+        }
+    }
+
     // Find possible boot disks
     let mut boot_disks = Vec::with_capacity(1);
     {
@@ -265,6 +299,20 @@ struct DevicePathHarddrive {
     partition_signature: [u8; 16],
     partition_format: u8,
     signature_type: u8,
+}
+
+/// First block of the partition if the last node of `path` is a HardDrive
+/// media node.
+fn harddrive_partition_start(path: &DevicePath) -> Option<u64> {
+    let (node, data) = DevicePathIter::new(path).last()?;
+    if node.Type != DevicePathType::Media as u8 || node.SubType != DevicePathMediaType::Harddrive as u8 {
+        return None;
+    }
+    if data.len() != mem::size_of::<DevicePathHarddrive>() {
+        return None;
+    }
+    let hd = unsafe { ptr::read_unaligned(data.as_ptr() as *const DevicePathHarddrive) };
+    Some(unsafe { ptr::read_unaligned(ptr::addr_of!(hd.partition_start)) })
 }
 
 pub fn device_path_to_string(device_path: &DevicePath) -> String {
