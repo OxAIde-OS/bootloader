@@ -379,6 +379,25 @@ enum Filetype {
     Elf,
     Initfs,
 }
+/// Size of a file on the RedoxFS, if it exists.
+fn file_size<D: redoxfs::Disk>(fs: &mut redoxfs::FileSystem<D>, path: &str) -> Option<u64> {
+    fs.tx(|tx| {
+        let mut node = None;
+        for component in path.split('/') {
+            node = Some(
+                tx.find_node(
+                    node.map_or(redoxfs::TreePtr::root(), |node: TreeData<Node>| node.ptr()),
+                    component,
+                )
+                .ok()?,
+            );
+        }
+        Some(node?.data().size())
+    })
+    .ok()
+    .flatten()
+}
+
 fn load_to_memory<O: Os>(
     os: &O,
     fs: &mut redoxfs::FileSystem<O::D>,
@@ -596,8 +615,40 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
         None
     };
 
+    // Try-boot: usr/lib/boot/{kernel,initfs}.try are preferred ONCE. The attempt is counted in a
+    // firmware variable (keyed by the staged files' sizes); a try that does not reach userspace
+    // (which then deletes the .try files, see sp3-boot-promote) is not started a second time and
+    // the stable kernel/initfs boot instead.
+    let try_kernel_size = file_size(&mut fs, "usr/lib/boot/kernel.try");
+    let try_initfs_size = file_size(&mut fs, "usr/lib/boot/initfs.try");
+    let mut try_active = false;
+    if try_kernel_size.is_some() || try_initfs_size.is_some() {
+        let id = try_kernel_size.unwrap_or(0).rotate_left(32) ^ try_initfs_size.unwrap_or(0) ^ 0x5bd1_e995;
+        let (stored_id, count) = os.boot_try_state();
+        let count = if stored_id == id { count } else { 0 };
+        if count < 1 {
+            os.set_boot_try_state(id, count + 1);
+            try_active = true;
+            println!("boot try: starting the staged kernel/initfs (.try), attempt {}", count + 1);
+        } else {
+            println!("boot try: the staged .try files were already started once without success: booting the stable ones");
+        }
+    } else if os.boot_try_state() != (0, 0) {
+        os.set_boot_try_state(0, 0);
+    }
+    let kernel_path = if try_active && try_kernel_size.is_some() {
+        "usr/lib/boot/kernel.try"
+    } else {
+        "usr/lib/boot/kernel"
+    };
+    let initfs_path = if try_active && try_initfs_size.is_some() {
+        "usr/lib/boot/initfs.try"
+    } else {
+        "usr/lib/boot/initfs"
+    };
+
     let (kernel, kernel_entry) = {
-        let kernel = load_to_memory(os, &mut fs, "usr/lib/boot/kernel", Filetype::Elf);
+        let kernel = load_to_memory(os, &mut fs, kernel_path, Filetype::Elf);
         let (kernel_entry, kernel_64bit) = elf_entry(kernel);
         unsafe {
             KERNEL_64BIT = kernel_64bit;
@@ -606,7 +657,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
     };
 
     let (bootstrap_size, bootstrap_base) = {
-        let initfs_slice = load_to_memory(os, &mut fs, "usr/lib/boot/initfs", Filetype::Initfs);
+        let initfs_slice = load_to_memory(os, &mut fs, initfs_path, Filetype::Initfs);
 
         let memory = unsafe {
             let total_size = initfs_slice.len().next_multiple_of(4096);
@@ -680,6 +731,11 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
             )
             .unwrap();
             writeln!(w, "REDOXFS_PASSWORD_SIZE={:016x}", password.len()).unwrap();
+        }
+
+        if try_active {
+            // userspace (sp3-boot-promote) reads this from /scheme/sys/env
+            writeln!(w, "BOOT_TRY=1").unwrap();
         }
 
         #[cfg(target_os = "uefi")]

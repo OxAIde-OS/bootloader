@@ -33,6 +33,14 @@ mod video_mode;
 #[cfg(target_arch = "riscv64")]
 pub use arch::efi_get_boot_hartid;
 
+/// Vendor GUID of the RedoxBootTry variable.
+const BOOT_TRY_GUID: uefi::guid::Guid = uefi::guid::Guid(
+    0x5ba5_0b7e,
+    0x1d2c,
+    0x4f6a,
+    [0x9c, 0x31, 0x7a, 0x0e, 0x52, 0xd4, 0x8b, 0x17],
+);
+
 /// Address of the UEFI Runtime Services table, passed to the kernel so it can
 /// reset through ResetSystem (the only reset that works on a Surface Pro 3).
 /// SetVirtualAddressMap uses an identity map, so the address stays valid.
@@ -231,6 +239,53 @@ impl Os for OsEfi {
 
         log::warn!("No RedoxFS partitions found");
         Err(syscall::Error::new(syscall::ENOENT))
+    }
+
+    fn boot_try_state(&self) -> (u64, u32) {
+        let uefi = std::system_table();
+        let mut name: [u16; 14] = [0; 14];
+        for (i, c) in "RedoxBootTry".encode_utf16().enumerate() {
+            name[i] = c;
+        }
+        let mut data = [0u8; 12];
+        let mut size = data.len();
+        let mut attrs = 0u32;
+        let status = (uefi.RuntimeServices.GetVariable)(
+            name.as_ptr(),
+            &BOOT_TRY_GUID,
+            &mut attrs,
+            &mut size,
+            data.as_mut_ptr(),
+        );
+        if status.is_error() || size != data.len() {
+            return (0, 0);
+        }
+        (
+            u64::from_le_bytes(data[..8].try_into().unwrap()),
+            u32::from_le_bytes(data[8..].try_into().unwrap()),
+        )
+    }
+
+    fn set_boot_try_state(&self, id: u64, count: u32) {
+        let uefi = std::system_table();
+        let mut name: [u16; 14] = [0; 14];
+        for (i, c) in "RedoxBootTry".encode_utf16().enumerate() {
+            name[i] = c;
+        }
+        let mut data = [0u8; 12];
+        data[..8].copy_from_slice(&id.to_le_bytes());
+        data[8..].copy_from_slice(&count.to_le_bytes());
+        // NON_VOLATILE | BOOTSERVICE_ACCESS | RUNTIME_ACCESS
+        let status = (uefi.RuntimeServices.SetVariable)(
+            name.as_ptr(),
+            &BOOT_TRY_GUID,
+            0x7,
+            data.len(),
+            data.as_ptr(),
+        );
+        if status.is_error() {
+            println!("boot try: SetVariable failed: {:?}", status);
+        }
     }
 
     fn free_memory(&self) -> Option<u64> {
