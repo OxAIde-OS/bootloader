@@ -233,6 +233,15 @@ impl Os for OsEfi {
         Err(syscall::Error::new(syscall::ENOENT))
     }
 
+    fn free_memory(&self) -> Option<u64> {
+        Some(
+            memory_map::MemoryMapIter::new()
+                .filter(|e| e.kind == crate::os::OsMemoryKind::Free)
+                .map(|e| e.size)
+                .sum(),
+        )
+    }
+
     fn hwdesc(&self) -> OsHwDesc {
         //TODO: if both DTB and ACPI are found, we should probably let the OS choose what to use?
 

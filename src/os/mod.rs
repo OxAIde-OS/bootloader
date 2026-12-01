@@ -104,6 +104,11 @@ pub trait Os {
 
     fn hwdesc(&self) -> OsHwDesc;
 
+    /// Memory the OS could still hand out (bytes), if the firmware can tell.
+    fn free_memory(&self) -> Option<u64> {
+        None
+    }
+
     fn video_outputs(&self) -> usize;
     fn video_modes(&self, output_i: usize) -> Self::V;
     fn set_video_mode(&self, output_i: usize, mode: &mut OsVideoMode);

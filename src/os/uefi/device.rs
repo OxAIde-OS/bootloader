@@ -9,6 +9,7 @@ use uefi::{
     guid::Guid,
     status::Status,
 };
+use redoxfs::Disk as _;
 use uefi_std::{fs::FileSystem, loaded_image::LoadedImage, proto::Protocol};
 
 use super::disk::{DiskEfi, DiskOrFileEfi};
@@ -100,6 +101,59 @@ pub struct DiskDevice {
     pub partition_offset: u64,
     pub device_path: DevicePathProtocol,
     pub file_path: Option<&'static str>,
+    /// GPT partition name (UTF-16 entry name), for partition handles
+    pub gpt_name: Option<String>,
+}
+
+/// GPT partition that holds the stable recovery/live image.
+const RECOVERY_NAME: &str = "REDOX-RECOVERY";
+
+/// 1-based GPT entry number from the HD() node at the end of a partition's device path.
+fn partition_number(device_path: &DevicePath) -> Option<u32> {
+    let mut number = None;
+    for (node, data) in DevicePathIter::new(device_path) {
+        if node.Type == DevicePathType::Media as u8
+            && matches!(DevicePathMediaType::try_from(node.SubType), Ok(DevicePathMediaType::Harddrive))
+            && data.len() == mem::size_of::<DevicePathHarddrive>()
+        {
+            number = Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
+        }
+    }
+    number
+}
+
+/// Read the name of GPT entry `number` (1-based) from the whole-disk block device.
+fn gpt_partition_name(disk: &mut super::disk::DiskEfi, number: u32) -> Option<String> {
+    const CHUNK: usize = 4096;
+    let sector = disk.0.Media.BlockSize as u64;
+    if number == 0 || sector == 0 {
+        return None;
+    }
+    let mut read = |offset: u64| -> Option<Vec<u8>> {
+        let mut buf = vec![0u8; CHUNK];
+        unsafe { disk.read_at(offset / CHUNK as u64, &mut buf).ok()? };
+        Some(buf)
+    };
+    let first = read(0)?;
+    let header = first.get(sector as usize..sector as usize + 92)?;
+    if &header[0..8] != b"EFI PART" {
+        return None;
+    }
+    let entries_lba = u64::from_le_bytes(header[72..80].try_into().ok()?);
+    let count = u32::from_le_bytes(header[80..84].try_into().ok()?);
+    let size = u32::from_le_bytes(header[84..88].try_into().ok()?) as u64;
+    if number > count || size < 128 || CHUNK as u64 % size != 0 {
+        return None;
+    }
+    let offset = entries_lba * sector + (number as u64 - 1) * size;
+    let chunk = read(offset - offset % CHUNK as u64)?;
+    let entry = chunk.get((offset % CHUNK as u64) as usize..)?.get(..128)?;
+    let name: Vec<u16> = entry[56..128]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&c| c != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&name))
 }
 
 pub fn disk_device_priority() -> Vec<DiskDevice> {
@@ -140,6 +194,7 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
                 disk: DiskOrFileEfi::File(buffer),
                 device_path: esp_device_path,
                 file_path: Some("redox-live.iso"),
+                gpt_name: None,
             }];
         }
     }
@@ -193,7 +248,45 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
             disk: DiskOrFileEfi::Disk(disk),
             device_path,
             file_path: None,
+            gpt_name: None,
         });
+    }
+
+    // Name the GPT partitions: read the parent disk's partition table
+    for part_i in 0..devices.len() {
+        let is_partition = match &devices[part_i].disk {
+            DiskOrFileEfi::Disk(disk) => disk.0.Media.LogicalPartition,
+            _ => false,
+        };
+        if !is_partition {
+            continue;
+        }
+        let Some(number) = partition_number(devices[part_i].device_path.0) else {
+            continue;
+        };
+        let mut name = None;
+        for disk_i in 0..devices.len() {
+            if disk_i == part_i {
+                continue;
+            }
+            let whole = matches!(&devices[disk_i].disk, DiskOrFileEfi::Disk(d) if !d.0.Media.LogicalPartition);
+            if !whole {
+                continue;
+            }
+            if let DevicePathRelation::Child(0) = device_path_relation(
+                devices[part_i].device_path.0,
+                devices[disk_i].device_path.0,
+            ) {
+                if let DiskOrFileEfi::Disk(disk) = &mut devices[disk_i].disk {
+                    name = gpt_partition_name(disk, number);
+                }
+                break;
+            }
+        }
+        if let Some(name) = &name {
+            log::debug!(" - partition {} is named {:?}", number, name);
+        }
+        devices[part_i].gpt_name = name;
     }
 
     // Find possible boot disks
@@ -236,7 +329,21 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
     // Add any remaining devices
     priority.extend(devices);
 
-    priority
+    // The REDOX-RECOVERY partition holds a small, stable image meant to be
+    // loaded into RAM. The live loader prefers it (the main root can be far
+    // larger than memory); everything else only falls back to it when no
+    // other RedoxFS can be opened.
+    let (recovery, mut others): (Vec<_>, Vec<_>) = priority
+        .into_iter()
+        .partition(|d| d.gpt_name.as_deref() == Some(RECOVERY_NAME));
+    if cfg!(feature = "live") {
+        let mut ordered = recovery;
+        ordered.append(&mut others);
+        ordered
+    } else {
+        others.extend(recovery);
+        others
+    }
 }
 
 #[repr(C, packed)]
