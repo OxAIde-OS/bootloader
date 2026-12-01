@@ -382,17 +382,17 @@ enum Filetype {
 /// Size of a file on the RedoxFS, if it exists.
 fn file_size<D: redoxfs::Disk>(fs: &mut redoxfs::FileSystem<D>, path: &str) -> Option<u64> {
     fs.tx(|tx| {
-        let mut node = None;
+        let mut node: Option<TreeData<Node>> = None;
         for component in path.split('/') {
-            node = Some(
-                tx.find_node(
-                    node.map_or(redoxfs::TreePtr::root(), |node: TreeData<Node>| node.ptr()),
-                    component,
-                )
-                .ok()?,
-            );
+            let parent = node
+                .as_ref()
+                .map_or(redoxfs::TreePtr::root(), |node: &TreeData<Node>| node.ptr());
+            match tx.find_node(parent, component) {
+                Ok(found) => node = Some(found),
+                Err(_) => return Ok(None),
+            }
         }
-        Some(node?.data().size())
+        Ok(node.map(|node| node.data().size()))
     })
     .ok()
     .flatten()
