@@ -33,6 +33,9 @@ mod video_mode;
 #[cfg(target_arch = "riscv64")]
 pub use arch::efi_get_boot_hartid;
 
+static BOOT_TRY_GET_STATUS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static BOOT_TRY_SET_STATUS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 /// Vendor GUID of the RedoxBootTry variable.
 const BOOT_TRY_GUID: uefi::guid::Guid = uefi::guid::Guid(
     0x5ba5_0b7e,
@@ -241,6 +244,17 @@ impl Os for OsEfi {
         Err(syscall::Error::new(syscall::ENOENT))
     }
 
+    fn boot_try_status(&self) -> (usize, usize) {
+        (
+            BOOT_TRY_GET_STATUS.load(core::sync::atomic::Ordering::Relaxed),
+            BOOT_TRY_SET_STATUS.load(core::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    fn boot_try_pause(&self) {
+        let _ = self.get_key_timeout(2000);
+    }
+
     fn boot_try_state(&self) -> (u64, u32) {
         let uefi = std::system_table();
         let mut name: [u16; 14] = [0; 14];
@@ -257,6 +271,7 @@ impl Os for OsEfi {
             &mut size,
             data.as_mut_ptr(),
         );
+        BOOT_TRY_GET_STATUS.store(status.0 as usize, core::sync::atomic::Ordering::Relaxed);
         if status.is_error() || size != data.len() {
             return (0, 0);
         }
@@ -283,6 +298,7 @@ impl Os for OsEfi {
             data.len(),
             data.as_ptr(),
         );
+        BOOT_TRY_SET_STATUS.store(status.0 as usize, core::sync::atomic::Ordering::Relaxed);
         if status.is_error() {
             println!("boot try: SetVariable failed: {:?}", status);
         }

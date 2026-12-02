@@ -380,7 +380,7 @@ enum Filetype {
     Initfs,
 }
 /// Size of a file on the RedoxFS, if it exists.
-fn file_size<D: redoxfs::Disk>(fs: &mut redoxfs::FileSystem<D>, path: &str) -> Option<u64> {
+fn file_size<D: redoxfs::Disk>(fs: &mut redoxfs::FileSystem<D>, path: &str) -> Result<Option<u64>, i32> {
     fs.tx(|tx| {
         let mut node: Option<TreeData<Node>> = None;
         for component in path.split('/') {
@@ -394,8 +394,7 @@ fn file_size<D: redoxfs::Disk>(fs: &mut redoxfs::FileSystem<D>, path: &str) -> O
         }
         Ok(node.map(|node| node.data().size()))
     })
-    .ok()
-    .flatten()
+    .map_err(|e| e.errno)
 }
 
 fn load_to_memory<O: Os>(
@@ -619,12 +618,23 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
     // firmware variable (keyed by the staged files' sizes); a try that does not reach userspace
     // (which then deletes the .try files, see sp3-boot-promote) is not started a second time and
     // the stable kernel/initfs boot instead.
-    let try_kernel_size = file_size(&mut fs, "usr/lib/boot/kernel.try");
-    let try_initfs_size = file_size(&mut fs, "usr/lib/boot/initfs.try");
+    let try_kernel_res = file_size(&mut fs, "usr/lib/boot/kernel.try");
+    let try_initfs_res = file_size(&mut fs, "usr/lib/boot/initfs.try");
+    let try_kernel_size = try_kernel_res.clone().ok().flatten();
+    let try_initfs_size = try_initfs_res.clone().ok().flatten();
+    let fmt_size = |r: &Result<Option<u64>, i32>| match r {
+        Ok(Some(n)) => alloc::format!("{n}"),
+        Ok(None) => alloc::string::String::from("none"),
+        Err(e) => alloc::format!("err{e}"),
+    };
+    let mut diag_id = 0u64;
+    let mut diag_stored = (0u64, 0u32);
     let mut try_active = false;
     if try_kernel_size.is_some() || try_initfs_size.is_some() {
         let id = try_kernel_size.unwrap_or(0).rotate_left(32) ^ try_initfs_size.unwrap_or(0) ^ 0x5bd1_e995;
         let (stored_id, count) = os.boot_try_state();
+        diag_id = id;
+        diag_stored = (stored_id, count);
         let count = if stored_id == id { count } else { 0 };
         if count < 1 {
             os.set_boot_try_state(id, count + 1);
@@ -633,6 +643,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
         } else {
             println!("boot try: the staged .try files were already started once without success: booting the stable ones");
         }
+        os.boot_try_pause();
     } else if os.boot_try_state() != (0, 0) {
         os.set_boot_try_state(0, 0);
     }
@@ -733,6 +744,22 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
             writeln!(w, "REDOXFS_PASSWORD_SIZE={:016x}", password.len()).unwrap();
         }
 
+        {
+            let (get_st, set_st) = os.boot_try_status();
+            writeln!(
+                w,
+                "BOOT_TRY_DIAG=k={} i={} id={:x} stored={:x}/{} get={:#x} set={:#x} active={}",
+                fmt_size(&try_kernel_res),
+                fmt_size(&try_initfs_res),
+                diag_id,
+                diag_stored.0,
+                diag_stored.1,
+                get_st,
+                set_st,
+                try_active as u8
+            )
+            .unwrap();
+        }
         if try_active {
             // userspace (sp3-boot-promote) reads this from /scheme/sys/env
             writeln!(w, "BOOT_TRY=1").unwrap();

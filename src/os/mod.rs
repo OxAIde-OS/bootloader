@@ -112,6 +112,14 @@ pub trait Os {
 
     fn set_boot_try_state(&self, _id: u64, _count: u32) {}
 
+    /// Raw (GetVariable, SetVariable) status codes of the last try-boot state access.
+    fn boot_try_status(&self) -> (usize, usize) {
+        (0, 0)
+    }
+
+    /// Keep the try-boot text visible for a moment.
+    fn boot_try_pause(&self) {}
+
     /// Memory the OS could still hand out (bytes), if the firmware can tell.
     fn free_memory(&self) -> Option<u64> {
         None
