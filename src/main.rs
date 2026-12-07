@@ -37,6 +37,9 @@ static mut AREAS: [OsMemoryEntry; 1024] = [OsMemoryEntry {
 }; 1024];
 static mut AREAS_LEN: usize = 0;
 
+/// Diagnostic A/B switch (old-tracker#18): when true the bootloader picks TLB_IPI=0|1 per boot from the counter.
+const TLB_IPI_AB: bool = false;
+
 pub fn area_add(area: OsMemoryEntry) {
     #[allow(static_mut_refs)]
     unsafe {
@@ -666,7 +669,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
         // Diagnostic A/B (old-tracker#18): pick the kernel's TLB flush mode per boot from the counter
         // (TLB_IPI=1: IPI + ack, TLB_IPI=0: broadcast TLBI only); the kernel logs the mode it got.
         #[cfg(target_arch = "aarch64")]
-        {
+        if TLB_IPI_AB {
             let c: u64;
             unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) c) };
             let bit = ((c >> 6) ^ (c >> 11) ^ (c >> 17) ^ (c >> 23)) & 1;
