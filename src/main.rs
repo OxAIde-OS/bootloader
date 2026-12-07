@@ -663,6 +663,16 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
             writeln!(w, "REDOXFS_PASSWORD_SIZE={:016x}", password.len()).unwrap();
         }
 
+        // Diagnostic A/B (old-tracker#18): pick the kernel's TLB flush mode per boot from the counter
+        // (TLB_IPI=1: IPI + ack, TLB_IPI=0: broadcast TLBI only); the kernel logs the mode it got.
+        #[cfg(target_arch = "aarch64")]
+        {
+            let c: u64;
+            unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) c) };
+            let bit = ((c >> 6) ^ (c >> 11) ^ (c >> 17) ^ (c >> 23)) & 1;
+            writeln!(w, "TLB_IPI={}", bit).unwrap();
+        }
+
         #[cfg(target_os = "uefi")]
         writeln!(w, "EFI_RUNTIME_SERVICES={:016x}", os::efi_runtime_services()).unwrap();
 
