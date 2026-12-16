@@ -266,8 +266,7 @@ dependencies = [
 [[package]]
 name = "redoxfs"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "063eedabd74ddf71810e72aae1c73f3485ffc7b1e757d9466b9099046c05d7be"
+source = "git+https://github.com/OxAIde-OS/redoxfs.git?rev=75192021c520e583a2dec55ebb8a91c1002629a2#75192021c520e583a2dec55ebb8a91c1002629a2"
 dependencies = [
  "aes",
  "argon2",

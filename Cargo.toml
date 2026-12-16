@@ -50,3 +50,9 @@ default = []
 live = []
 serial_debug = []
 
+
+# redoxfs 0.8.0 plus "no GC/write in a transaction without changes": opening the
+# filesystem read-only (the bootloader's disk cannot write) must not hit the GC
+# write at generation % 1024 == 0. Refs old-tracker#44
+[patch.crates-io]
+redoxfs = { git = "https://github.com/OxAIde-OS/redoxfs.git", rev = "75192021c520e583a2dec55ebb8a91c1002629a2" }
