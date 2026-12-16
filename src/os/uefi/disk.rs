@@ -28,7 +28,8 @@ impl redoxfs::Disk for DiskOrFileEfi {
     }
 
     unsafe fn write_at(&mut self, _block: u64, _buffer: &[u8]) -> syscall::Result<usize> {
-        unreachable!()
+        // The bootloader never writes; fail the operation instead of panicking
+        Err(syscall::Error::new(syscall::EIO))
     }
 
     fn size(&mut self) -> syscall::Result<u64> {
