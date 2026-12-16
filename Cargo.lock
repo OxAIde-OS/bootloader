@@ -266,7 +266,6 @@ dependencies = [
 [[package]]
 name = "redoxfs"
 version = "0.8.0"
-source = "git+https://github.com/OxAIde-OS/redoxfs.git?rev=75192021c520e583a2dec55ebb8a91c1002629a2#75192021c520e583a2dec55ebb8a91c1002629a2"
 dependencies = [
  "aes",
  "argon2",

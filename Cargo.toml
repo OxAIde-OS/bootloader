@@ -51,8 +51,10 @@ live = []
 serial_debug = []
 
 
-# redoxfs 0.8.0 plus "no GC/write in a transaction without changes": opening the
-# filesystem read-only (the bootloader's disk cannot write) must not hit the GC
-# write at generation % 1024 == 0. Refs old-tracker#44
+# redoxfs 0.8.0 plus "no GC/write in a transaction without changes" (vendored copy of
+# user/redox-redoxfs branch i44-no-gc-on-readonly-open-0.8, 75192021): opening the
+# filesystem read-only (the bootloader's disk cannot write) must not hit the GC write at
+# generation % 1024 == 0. Vendored because the build container cannot fetch git
+# dependencies from the fork host. Refs old-tracker#44
 [patch.crates-io]
-redoxfs = { git = "https://github.com/OxAIde-OS/redoxfs.git", rev = "75192021c520e583a2dec55ebb8a91c1002629a2" }
+redoxfs = { path = "vendor/redoxfs" }
