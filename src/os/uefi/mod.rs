@@ -222,18 +222,25 @@ impl Os for OsEfi {
         let mut seen_enokey = false;
 
         // Search for RedoxFS on disks in prioritized order
+        let required_mbr_part = device::loaded_mbr_partition_override();
+        if let Some(part) = required_mbr_part {
+            println!("A/B slot override: requiring MBR partition {}", part);
+        }
         println!("Looking for RedoxFS:");
         for device in disk_device_priority() {
+            let path_str = device_path_to_string(device.device_path.0);
+            if let Some(part) = required_mbr_part {
+                let needle = alloc::format!("HD(0x{part:X},MBR,");
+                if !path_str.contains(&needle) {
+                    continue;
+                }
+            }
             // Printed, not logged: on boards without a serial console the
             // screen is the only way to see which device a hang is on.
             if let Some(file_path) = device.file_path {
-                println!(
-                    " - {}\\{}",
-                    device_path_to_string(device.device_path.0),
-                    file_path
-                );
+                println!(" - {}\\{}", path_str, file_path);
             } else {
-                println!(" - {}", device_path_to_string(device.device_path.0));
+                println!(" - {}", path_str);
             }
 
             let block = device.partition_offset / redoxfs::BLOCK_SIZE;
