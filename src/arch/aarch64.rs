@@ -73,6 +73,46 @@ fn range_attribute(
     }
 }
 
+unsafe fn map_1gib_slot(
+    os: &impl Os,
+    l1: &mut [u64],
+    l1_i: usize,
+    base_gb: u64,
+    memory_attribute_ranges: &[OsMemoryAttributeRange],
+) -> Option<()> {
+    unsafe {
+        if l1[l1_i] != 0 {
+            return Some(());
+        }
+        let l2 = paging_allocate(os)?;
+        l1[l1_i] = l2.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
+
+        for (l2_i, entry) in l2.iter_mut().enumerate() {
+            let addr = base_gb * 0x4000_0000 + l2_i as u64 * L2_BLOCK_SIZE;
+            let end = addr + L2_BLOCK_SIZE;
+            if let Some(attribute) = range_attribute(memory_attribute_ranges, addr, end) {
+                *entry = addr | PF_ACCESS | page_flags(attribute) | PF_PRESENT;
+            } else {
+                let l3 = paging_allocate(os)?;
+                *entry = l3.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
+                for (l3_i, page) in l3.iter_mut().enumerate() {
+                    let page_addr = addr + l3_i as u64 * PAGE_SIZE as u64;
+                    let page_end = page_addr + PAGE_SIZE as u64;
+                    let attribute =
+                        range_attribute(memory_attribute_ranges, page_addr, page_end)
+                            .expect("memory attribute boundary is not page-aligned");
+                    *page = page_addr
+                        | PF_ACCESS
+                        | page_flags(attribute)
+                        | PF_PAGE
+                        | PF_PRESENT;
+                }
+            }
+        }
+        Some(())
+    }
+}
+
 pub unsafe fn paging_create(os: &impl Os, kernel_phys: u64, kernel_size: u64) -> Option<usize> {
     unsafe {
         let memory_attribute_ranges = os.memory_attribute_ranges();
@@ -81,42 +121,43 @@ pub unsafe fn paging_create(os: &impl Os, kernel_phys: u64, kernel_size: u64) ->
         let l0 = paging_allocate(os)?;
 
         {
-            // Create L1 for identity mapping
-            let l1 = paging_allocate(os)?;
+            // Identity-map and physmap 0..8 GiB (preserving existing layout), plus
+            // any firmware-reported memory ranges above 8 GiB (e.g. LS1046A DRAM1 at 34 GiB)
+            // so UEFI-loaded bootloader code/AREAS in high RAM stay mapped across TTBR switch.
+            let l1_0 = paging_allocate(os)?;
+            l0[0] = l1_0.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
+            l0[256] = l1_0.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
 
-            // Link first user and first kernel L0 entry to L1
-            l0[0] = l1.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
-            l0[256] = l1.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
-
-            // Identity-map 8 GiB while preserving the cacheability classes
-            // supplied by the boot environment. Use 2 MiB blocks normally
-            // and 4 KiB pages only where an attribute boundary crosses a
-            // block. Addresses absent from the map remain Device.
             for l1_i in 0..8 {
-                let l2 = paging_allocate(os)?;
-                l1[l1_i] = l2.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
+                map_1gib_slot(os, l1_0, l1_i, l1_i as u64, &memory_attribute_ranges)?;
+            }
 
-                for (l2_i, entry) in l2.iter_mut().enumerate() {
-                    let addr = l1_i as u64 * 0x4000_0000 + l2_i as u64 * L2_BLOCK_SIZE;
-                    let end = addr + L2_BLOCK_SIZE;
-                    if let Some(attribute) = range_attribute(&memory_attribute_ranges, addr, end) {
-                        *entry = addr | PF_ACCESS | page_flags(attribute) | PF_PRESENT;
+            const GIB: u64 = 0x4000_0000;
+            const EIGHT_GIB: u64 = 8 * GIB;
+            for range in &memory_attribute_ranges {
+                let end = range.base.saturating_add(range.size);
+                if end <= EIGHT_GIB {
+                    continue;
+                }
+                let start_gb = range.base.max(EIGHT_GIB) / GIB;
+                let end_gb = (end - 1) / GIB;
+                for gb in start_gb..=end_gb {
+                    let l0_i = (gb / 512) as usize;
+                    let l1_i = (gb % 512) as usize;
+                    assert!(l0_i < 254, "physical address exceeds 127 TiB kernel physmap");
+                    let l1 = if l0[l0_i] == 0 {
+                        let l1 = paging_allocate(os)?;
+                        let entry = l1.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
+                        l0[l0_i] = entry;
+                        l0[256 + l0_i] = entry;
+                        l1
                     } else {
-                        let l3 = paging_allocate(os)?;
-                        *entry = l3.as_ptr() as u64 | PF_ACCESS | PF_TABLE | PF_PRESENT;
-                        for (l3_i, page) in l3.iter_mut().enumerate() {
-                            let page_addr = addr + l3_i as u64 * PAGE_SIZE as u64;
-                            let page_end = page_addr + PAGE_SIZE as u64;
-                            let attribute =
-                                range_attribute(&memory_attribute_ranges, page_addr, page_end)
-                                    .expect("memory attribute boundary is not page-aligned");
-                            *page = page_addr
-                                | PF_ACCESS
-                                | page_flags(attribute)
-                                | PF_PAGE
-                                | PF_PRESENT;
-                        }
-                    }
+                        slice::from_raw_parts_mut(
+                            (l0[l0_i] & ENTRY_ADDRESS_MASK) as *mut u64,
+                            PAGE_ENTRIES,
+                        )
+                    };
+                    map_1gib_slot(os, l1, l1_i, gb, &memory_attribute_ranges)?;
                 }
             }
         }
