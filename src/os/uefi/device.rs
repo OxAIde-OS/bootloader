@@ -102,6 +102,23 @@ pub struct DiskDevice {
     pub file_path: Option<&'static str>,
 }
 
+/// Optional A/B slot selector: if this bootloader binary was loaded from a
+/// path containing `test.efi` (case-insensitive, e.g. `EFI/redox/test.efi`),
+/// restrict RedoxFS discovery to MBR partition 3 (the TEST slot).
+pub fn loaded_mbr_partition_override() -> Option<u32> {
+    let loaded_image = LoadedImage::handle_protocol(std::handle()).ok()?;
+    if loaded_image.0.FilePath == 0 {
+        return None;
+    }
+    let fp = unsafe { &*(loaded_image.0.FilePath as *const DevicePath) };
+    let path = device_path_to_string(fp).to_ascii_lowercase();
+    if path.contains("test.efi") {
+        Some(3)
+    } else {
+        None
+    }
+}
+
 pub fn disk_device_priority() -> Vec<DiskDevice> {
     // Get the handle of the partition this program was loaded from, which should be the ESP
     let esp_handle = match LoadedImage::handle_protocol(std::handle()) {
