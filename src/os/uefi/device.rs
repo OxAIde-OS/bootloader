@@ -87,9 +87,20 @@ fn esp_live_image(esp_handle: Handle, esp_device_path: &DevicePath) -> Option<Ve
         }
     };
 
+    // Read in large chunks: the uefi_std read_to_end uses 8 KiB reads, and firmware FAT
+    // drivers that re-walk the cluster chain per read (U-Boot) take quadratic time on a
+    // 256 MiB image (AI-64 over USB: no progress after 15 minutes).
+    const CHUNK: usize = 16 * 1024 * 1024;
     let mut buffer = Vec::new();
-
-    live_image.read_to_end(&mut buffer).unwrap();
+    loop {
+        let old = buffer.len();
+        buffer.resize(old + CHUNK, 0);
+        let count = live_image.read(&mut buffer[old..]).unwrap();
+        buffer.truncate(old + count);
+        if count == 0 {
+            break;
+        }
+    }
 
     Some(buffer)
 }
