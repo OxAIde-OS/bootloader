@@ -12,7 +12,7 @@ pub fn panic(pi: &core::panic::PanicInfo) -> ! {
             (st.BootServices.Stall)(100_000);
         }
         (st.RuntimeServices.ResetSystem)(
-            crate::reset::ResetType::Cold,
+            crate::uefi::reset::ResetType::Cold,
             crate::Status(0),
             0,
             core::ptr::null(),
