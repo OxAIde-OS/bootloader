@@ -20,7 +20,7 @@ $(BUILD)/bootloader-live.efi: $(SOURCE)/Cargo.toml $(SOURCE)/Cargo.lock $(shell 
 		--manifest-path="$<" \
 		$(CARGO_ARGS) \
 		--bin bootloader \
-		--features live \
+		--features live,panic_reset \
 		-- \
 		--emit link="$@"
 

@@ -47,6 +47,8 @@ fdt = { git = "https://github.com/repnop/fdt.git", rev = "2fb1409edd1877c714a0aa
 
 [features]
 default = []
+# Cold-reset (UEFI ResetSystem) 10 s after a bootloader panic; vendor/uefi is a copy of the uefi crates with this feature.
+panic_reset = ["redox_uefi_std/panic_reset"]
 live = []
 serial_debug = []
 
@@ -58,3 +60,8 @@ serial_debug = []
 # dependencies from the fork host. Refs old-tracker#44
 [patch.crates-io]
 redoxfs = { path = "vendor/redoxfs" }
+
+[patch."https://gitlab.redox-os.org/redox-os/uefi.git"]
+redox_uefi = { path = "vendor/uefi/crates/uefi" }
+redox_uefi_std = { path = "vendor/uefi/crates/uefi_std" }
+redox_uefi_alloc = { path = "vendor/uefi/crates/uefi_alloc" }
