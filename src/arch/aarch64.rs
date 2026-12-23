@@ -232,6 +232,28 @@ pub unsafe fn paging_framebuffer(
 
         let l0 = slice::from_raw_parts_mut(page_phys as *mut u64, PAGE_ENTRIES);
 
+        // The framebuffer may sit in RAM above 8 GiB that paging_create already mapped (it maps whole
+        // 1 GiB slots for firmware-reported memory, e.g. Jetson Xavier NX with the GOP buffer at ~9 GiB).
+        // If every 1 GiB slot it spans is present, reuse that mapping.
+        {
+            let first_gb = framebuffer_phys / 0x4000_0000;
+            let last_gb = (framebuffer_phys + framebuffer_size - 1) / 0x4000_0000;
+            let all_mapped = (first_gb..=last_gb).all(|gb| {
+                let l0_i = ((gb * 0x4000_0000) / 0x80_0000_0000 + 256) as usize;
+                let l1_i = (((gb * 0x4000_0000) % 0x80_0000_0000) / 0x4000_0000) as usize;
+                l0[l0_i] != 0 && {
+                    let l1 = slice::from_raw_parts_mut(
+                        (l0[l0_i] & ENTRY_ADDRESS_MASK) as *mut u64,
+                        PAGE_ENTRIES,
+                    );
+                    l1[l1_i] != 0
+                }
+            });
+            if all_mapped {
+                return Some(framebuffer_phys + PHYS_OFFSET);
+            }
+        }
+
         // Create l1 for framebuffer mapping
         let l1 = if l0[l0_i] == 0 {
             let l1 = paging_allocate(os)?;
