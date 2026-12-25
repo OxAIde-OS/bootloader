@@ -22,6 +22,7 @@ use self::os::{Os, OsHwDesc, OsKey, OsMemoryEntry, OsMemoryKind, OsVideoMode};
 mod os;
 
 mod arch;
+mod build_id;
 mod editor;
 mod logger;
 mod serial_16550;
@@ -397,6 +398,36 @@ fn file_size<D: redoxfs::Disk>(fs: &mut redoxfs::FileSystem<D>, path: &str) -> R
     .map_err(|e| e.errno)
 }
 
+/// Build ID embedded in a kernel (`KBUILDID=`) or initfs (`etc/build_id`) file, if it has one.
+fn file_build_id<D: redoxfs::Disk>(
+    fs: &mut redoxfs::FileSystem<D>,
+    path: &str,
+    filetype: Filetype,
+) -> Option<alloc::string::String> {
+    fs.tx(|tx| {
+        let mut node: Option<TreeData<Node>> = None;
+        for component in path.split('/') {
+            let parent = node
+                .as_ref()
+                .map_or(redoxfs::TreePtr::root(), |node: &TreeData<Node>| node.ptr());
+            match tx.find_node(parent, component) {
+                Ok(found) => node = Some(found),
+                Err(_) => return Ok(None),
+            }
+        }
+        let Some(node) = node else { return Ok(None) };
+        let size = node.data().size();
+        let mut read = |off: u64, buf: &mut [u8]| tx.read_node_inner(&node, off, buf).unwrap_or(0) as usize;
+        Ok(if filetype == Filetype::Elf {
+            build_id::kernel_build_id(&mut read, size)
+        } else {
+            build_id::initfs_build_id(&mut read)
+        })
+    })
+    .ok()
+    .flatten()
+}
+
 fn load_to_memory<O: Os>(
     os: &O,
     fs: &mut redoxfs::FileSystem<O::D>,
@@ -629,9 +660,17 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
     };
     let mut diag_id = 0u64;
     let mut diag_stored = (0u64, 0u32);
+    let mut diag_bids = (alloc::string::String::new(), alloc::string::String::new());
     let mut try_active = false;
     if try_kernel_size.is_some() || try_initfs_size.is_some() {
-        let id = try_kernel_size.unwrap_or(0).rotate_left(32) ^ try_initfs_size.unwrap_or(0) ^ 0x5bd1_e995;
+        // The try id is derived from the build IDs embedded in the staged files (two builds of equal size
+        // are different tries); a file without a build ID contributes its size, as before.
+        let kernel_bid = try_kernel_size.and_then(|_| file_build_id(&mut fs, "usr/lib/boot/kernel.try", Filetype::Elf));
+        let initfs_bid = try_initfs_size.and_then(|_| file_build_id(&mut fs, "usr/lib/boot/initfs.try", Filetype::Initfs));
+        let k_part = kernel_bid.as_deref().map_or(try_kernel_size.unwrap_or(0), build_id::fnv);
+        let i_part = initfs_bid.as_deref().map_or(try_initfs_size.unwrap_or(0), build_id::fnv);
+        let id = k_part.rotate_left(32) ^ i_part ^ 0x5bd1_e995;
+        diag_bids = (kernel_bid.unwrap_or_default(), initfs_bid.unwrap_or_default());
         let (stored_id, count) = os.boot_try_state();
         diag_id = id;
         diag_stored = (stored_id, count);
@@ -748,9 +787,11 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
             let (get_st, set_st) = os.boot_try_status();
             writeln!(
                 w,
-                "BOOT_TRY_DIAG=k={} i={} id={:x} stored={:x}/{} get={:#x} set={:#x} active={}",
+                "BOOT_TRY_DIAG=k={} i={} kid={} iid={} id={:x} stored={:x}/{} get={:#x} set={:#x} active={}",
                 fmt_size(&try_kernel_res),
                 fmt_size(&try_initfs_res),
+                if diag_bids.0.is_empty() { "-" } else { diag_bids.0.as_str() },
+                if diag_bids.1.is_empty() { "-" } else { diag_bids.1.as_str() },
                 diag_id,
                 diag_stored.0,
                 diag_stored.1,
