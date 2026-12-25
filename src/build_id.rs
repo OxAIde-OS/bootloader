@@ -8,7 +8,7 @@
 //! can be checked on the host against real images.
 use alloc::{string::String, vec::Vec};
 
-pub type ReadFn = dyn FnMut(u64, &mut [u8]) -> usize;
+pub type ReadFn<'a> = dyn FnMut(u64, &mut [u8]) -> usize + 'a;
 
 const MARK: &[u8] = b"KBUILDID=";
 const MAX_ID: usize = 64;
@@ -24,7 +24,7 @@ fn id_from(bytes: &[u8]) -> Option<String> {
 }
 
 /// Finds `KBUILDID=<id>` in the first `size` bytes of the file.
-pub fn kernel_build_id(read: &mut ReadFn, size: u64) -> Option<String> {
+pub fn kernel_build_id(read: &mut ReadFn<'_>, size: u64) -> Option<String> {
     let overlap = MARK.len() + MAX_ID;
     let mut buf = alloc::vec![0u8; CHUNK + overlap];
     let mut pos = 0u64;
@@ -53,7 +53,7 @@ fn le32(b: &[u8]) -> u64 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64
 }
 
-fn read_exact(read: &mut ReadFn, off: u64, len: usize) -> Option<Vec<u8>> {
+fn read_exact(read: &mut ReadFn<'_>, off: u64, len: usize) -> Option<Vec<u8>> {
     if len > 4 * 1024 * 1024 {
         return None;
     }
@@ -68,7 +68,7 @@ const INODE_LEN: usize = 12;
 const DIRENT_LEN: usize = 8;
 const TYPE_DIR: u64 = 2;
 
-fn lookup(read: &mut ReadFn, table: u64, count: u64, dir: u64, name: &[u8]) -> Option<u64> {
+fn lookup(read: &mut ReadFn<'_>, table: u64, count: u64, dir: u64, name: &[u8]) -> Option<u64> {
     if dir >= count {
         return None;
     }
@@ -91,7 +91,7 @@ fn lookup(read: &mut ReadFn, table: u64, count: u64, dir: u64, name: &[u8]) -> O
 }
 
 /// Contents of `etc/build_id` (first line) of an initfs image.
-pub fn initfs_build_id(read: &mut ReadFn) -> Option<String> {
+pub fn initfs_build_id(read: &mut ReadFn<'_>) -> Option<String> {
     let h = read_exact(read, 0, HEADER_LEN)?;
     if &h[0..8] != b"RedoxFtw" {
         return None;
