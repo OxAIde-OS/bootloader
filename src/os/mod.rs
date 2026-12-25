@@ -104,6 +104,18 @@ pub trait Os {
 
     fn hwdesc(&self) -> OsHwDesc;
 
+    /// GPT partition GUID (text) the root filesystem was read from, if it came from a named
+    /// partition (`redox-root.cfg`): passed on as `REDOXFS_PARTUUID`.
+    fn root_partuuid(&self) -> Option<alloc::string::String> {
+        None
+    }
+
+    /// Value for `DISK_WRITE_ALLOW` (comma-separated partition GUIDs the storage drivers may
+    /// write; empty: none). `None`: do not set it (no write fence).
+    fn disk_write_allow(&self, _hwdesc: &OsHwDesc) -> Option<alloc::string::String> {
+        None
+    }
+
     fn video_outputs(&self) -> usize;
     fn video_modes(&self, output_i: usize) -> Self::V;
     fn set_video_mode(&self, output_i: usize, mode: &mut OsVideoMode);

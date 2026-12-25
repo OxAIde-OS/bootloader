@@ -12,6 +12,7 @@ use uefi::{
 use uefi_std::{fs::FileSystem, loaded_image::LoadedImage, proto::Protocol};
 
 use super::disk::{DiskEfi, DiskOrFileEfi};
+use crate::rootcfg::{self, RootCfg};
 
 #[derive(Debug)]
 enum DevicePathRelation {
@@ -46,7 +47,8 @@ fn device_path_relation(a_path: &DevicePath, b_path: &DevicePath) -> DevicePathR
     }
 }
 
-fn esp_live_image(esp_handle: Handle, esp_device_path: &DevicePath) -> Option<Vec<u8>> {
+/// Reads `name` (ASCII, in the ESP root) into memory.
+fn esp_read_file(esp_handle: Handle, esp_device_path: &DevicePath, name: &str) -> Option<Vec<u8>> {
     let mut esp_fs = match FileSystem::handle_protocol(esp_handle) {
         Ok(esp_fs) => esp_fs,
         Err(err) => {
@@ -63,24 +65,16 @@ fn esp_live_image(esp_handle: Handle, esp_device_path: &DevicePath) -> Option<Ve
         }
     };
 
-    const fn as_utf16_str<const N: usize>(s: [u8; N]) -> [u16; N] {
-        let mut ret = [0; N];
-        let mut i = 0;
-        while i < N {
-            ret[i] = s[i] as u16;
-            i += 1;
-        }
-        ret
-    }
-
-    let filename = const { &as_utf16_str(*b"redox-live.iso\0") };
-    let mut live_image = match root.open(filename) {
-        Ok(live_image) => live_image,
+    let mut filename: Vec<u16> = name.bytes().map(|b| b as u16).collect();
+    filename.push(0);
+    let mut file = match root.open(&filename) {
+        Ok(file) => file,
         Err(Status::NOT_FOUND) => return None,
         Err(err) => {
             log::warn!(
-                "Failed to open {}\\redox-live.iso: {:?}",
+                "Failed to open {}\\{}: {:?}",
                 device_path_to_string(esp_device_path),
+                name,
                 err
             );
             return None;
@@ -89,9 +83,53 @@ fn esp_live_image(esp_handle: Handle, esp_device_path: &DevicePath) -> Option<Ve
 
     let mut buffer = Vec::new();
 
-    live_image.read_to_end(&mut buffer).unwrap();
+    file.read_to_end(&mut buffer).unwrap();
 
     Some(buffer)
+}
+
+fn esp_live_image(esp_handle: Handle, esp_device_path: &DevicePath) -> Option<Vec<u8>> {
+    esp_read_file(esp_handle, esp_device_path, "redox-live.iso")
+}
+
+static mut ROOT_CFG: Option<RootCfg> = None;
+static mut ROOT_PARTUUID: Option<[u8; 16]> = None;
+
+/// `redox-root.cfg` from the ESP root (read once; empty if the file does not exist).
+pub fn root_cfg() -> &'static RootCfg {
+    #[allow(static_mut_refs)]
+    unsafe {
+        if ROOT_CFG.is_none() {
+            let mut cfg = RootCfg::default();
+            if let Ok(loaded_image) = LoadedImage::handle_protocol(std::handle()) {
+                let esp_handle = loaded_image.0.DeviceHandle;
+                if let Ok(path) = DevicePathProtocol::handle_protocol(esp_handle) {
+                    if let Some(buf) = esp_read_file(esp_handle, path.0, "redox-root.cfg") {
+                        cfg = rootcfg::parse(&String::from_utf8_lossy(&buf));
+                        println!(
+                            "   redox-root.cfg: partuuid {} write_allow {:?}",
+                            cfg.partuuid
+                                .as_ref()
+                                .map(rootcfg::bytes_to_guid)
+                                .unwrap_or_else(|| String::from("-")),
+                            cfg.write_allow
+                        );
+                    }
+                }
+            }
+            ROOT_CFG = Some(cfg);
+        }
+        ROOT_CFG.as_ref().unwrap()
+    }
+}
+
+/// Records the partition the filesystem was opened from (for REDOXFS_PARTUUID).
+pub fn set_root_partuuid(guid: Option<[u8; 16]>) {
+    unsafe { ROOT_PARTUUID = guid };
+}
+
+pub fn root_partuuid() -> Option<[u8; 16]> {
+    unsafe { ROOT_PARTUUID }
 }
 
 pub struct DiskDevice {
@@ -100,6 +138,8 @@ pub struct DiskDevice {
     pub partition_offset: u64,
     pub device_path: DevicePathProtocol,
     pub file_path: Option<&'static str>,
+    /// GPT partition GUID (device path HD node), if this is a GPT partition.
+    pub part_guid: Option<[u8; 16]>,
 }
 
 /// Optional A/B slot selector: if this bootloader binary was loaded from a
@@ -119,7 +159,10 @@ pub fn loaded_mbr_partition_override() -> Option<u32> {
     }
 }
 
-pub fn disk_device_priority() -> Vec<DiskDevice> {
+/// Block devices in the order RedoxFS is looked for. `want`: only the partition with this GPT
+/// GUID (the live image is not used). `only_live`: no scan of the block devices, only the live
+/// image (the fallback when `redox-root.cfg` names a partition that cannot be used).
+pub fn disk_device_priority(want: Option<[u8; 16]>, only_live: bool) -> Vec<DiskDevice> {
     // Get the handle of the partition this program was loaded from, which should be the ESP
     let esp_handle = match LoadedImage::handle_protocol(std::handle()) {
         Ok(loaded_image) => {
@@ -149,7 +192,7 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
         }
     };
 
-    if cfg!(feature = "live") {
+    if cfg!(feature = "live") && want.is_none() {
         // First try to get a live image from redox-live.iso. This is required to support netbooting.
         if let Some(buffer) = esp_live_image(esp_handle, esp_device_path.0) {
             return vec![DiskDevice {
@@ -164,8 +207,12 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
                 disk: DiskOrFileEfi::File(buffer),
                 device_path: esp_device_path,
                 file_path: Some("redox-live.iso"),
+                part_guid: None,
             }];
         }
+    }
+    if only_live {
+        return Vec::new();
     }
 
     // Get all block I/O handles along with their block I/O implementations and device paths
@@ -225,6 +272,7 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
                 2 * crate::MIBI as u64
             },
             disk: DiskOrFileEfi::Disk(disk),
+            part_guid: harddrive_signature(device_path.0),
             device_path,
             file_path: None,
         });
@@ -304,6 +352,10 @@ pub fn disk_device_priority() -> Vec<DiskDevice> {
     // Add any remaining devices
     priority.extend(devices);
 
+    if let Some(want) = want {
+        priority.retain(|d| d.part_guid == Some(want));
+    }
+
     priority
 }
 
@@ -330,6 +382,23 @@ fn harddrive_partition_start(path: &DevicePath) -> Option<u64> {
     }
     let hd = unsafe { ptr::read_unaligned(data.as_ptr() as *const DevicePathHarddrive) };
     Some(unsafe { ptr::read_unaligned(ptr::addr_of!(hd.partition_start)) })
+}
+
+/// GPT partition GUID of the HardDrive media node ending `path` (signature type 2).
+fn harddrive_signature(path: &DevicePath) -> Option<[u8; 16]> {
+    let (node, data) = DevicePathIter::new(path).last()?;
+    if node.Type != DevicePathType::Media as u8 || node.SubType != DevicePathMediaType::Harddrive as u8 {
+        return None;
+    }
+    if data.len() != mem::size_of::<DevicePathHarddrive>() {
+        return None;
+    }
+    let hd = unsafe { ptr::read_unaligned(data.as_ptr() as *const DevicePathHarddrive) };
+    let signature_type = unsafe { ptr::read_unaligned(ptr::addr_of!(hd.signature_type)) };
+    if signature_type != 2 {
+        return None;
+    }
+    Some(unsafe { ptr::read_unaligned(ptr::addr_of!(hd.partition_signature)) })
 }
 
 pub fn device_path_to_string(device_path: &DevicePath) -> String {

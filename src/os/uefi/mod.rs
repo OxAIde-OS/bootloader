@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use core::{cell::RefCell, mem, ptr, slice};
 use std::proto::Protocol;
 use uefi::{
@@ -227,38 +227,59 @@ impl Os for OsEfi {
             println!("A/B slot override: requiring MBR partition {}", part);
         }
         println!("Looking for RedoxFS:");
-        for device in disk_device_priority() {
-            let path_str = device_path_to_string(device.device_path.0);
-            if let Some(part) = required_mbr_part {
-                let needle = alloc::format!("HD(0x{part:X},MBR,");
-                if !path_str.contains(&needle) {
-                    continue;
+        // redox-root.cfg names the partition (by GPT GUID) that holds the root: try only that one,
+        // then fall back to the live image; the other partitions are never opened.
+        let cfg = device::root_cfg();
+        device::set_root_partuuid(None);
+        let mut attempts: Vec<(Option<[u8; 16]>, bool)> = Vec::new();
+        if let Some(guid) = cfg.partuuid {
+            attempts.push((Some(guid), false));
+            attempts.push((None, true));
+        } else {
+            attempts.push((None, false));
+        }
+        for (want, only_live) in attempts {
+            for device in disk_device_priority(want, only_live) {
+                let path_str = device_path_to_string(device.device_path.0);
+                if let Some(part) = required_mbr_part {
+                    let needle = alloc::format!("HD(0x{part:X},MBR,");
+                    if !path_str.contains(&needle) {
+                        continue;
+                    }
+                }
+                // Printed, not logged: on boards without a serial console the
+                // screen is the only way to see which device a hang is on.
+                if let Some(file_path) = device.file_path {
+                    println!(" - {}\\{}", path_str, file_path);
+                } else {
+                    println!(" - {}", path_str);
+                }
+
+                let block = device.partition_offset / redoxfs::BLOCK_SIZE;
+                let part_guid = device.part_guid;
+
+                let result =
+                    redoxfs::FileSystem::open(device.disk, password_opt, Some(block), false);
+                println!("   at block {}: {}", block, if result.is_ok() { "RedoxFS" } else { "no" });
+                match result {
+                    Ok(ok) => {
+                        device::set_root_partuuid(if want.is_some() { part_guid } else { None });
+                        return Ok(ok);
+                    }
+                    Err(err) => match err.errno {
+                        // Ignore header not found error
+                        syscall::ENOENT => (),
+                        // Bubble ENOKEY up later if we can't find another partition to return
+                        syscall::ENOKEY => seen_enokey = true,
+                        // Print any other errors
+                        _ => {
+                            log::warn!("BlockIo error: {:?}", err);
+                        }
+                    },
                 }
             }
-            // Printed, not logged: on boards without a serial console the
-            // screen is the only way to see which device a hang is on.
-            if let Some(file_path) = device.file_path {
-                println!(" - {}\\{}", path_str, file_path);
-            } else {
-                println!(" - {}", path_str);
-            }
-
-            let block = device.partition_offset / redoxfs::BLOCK_SIZE;
-
-            let result = redoxfs::FileSystem::open(device.disk, password_opt, Some(block), false);
-            println!("   at block {}: {}", block, if result.is_ok() { "RedoxFS" } else { "no" });
-            match result {
-                Ok(ok) => return Ok(ok),
-                Err(err) => match err.errno {
-                    // Ignore header not found error
-                    syscall::ENOENT => (),
-                    // Bubble ENOKEY up later if we can't find another partition to return
-                    syscall::ENOKEY => seen_enokey = true,
-                    // Print any other errors
-                    _ => {
-                        log::warn!("BlockIo error: {:?}", err);
-                    }
-                },
+            if want.is_some() {
+                println!("   the root partition from redox-root.cfg has no usable RedoxFS");
             }
         }
 
@@ -269,6 +290,31 @@ impl Os for OsEfi {
 
         log::warn!("No RedoxFS partitions found");
         Err(syscall::Error::new(syscall::ENOENT))
+    }
+
+    fn root_partuuid(&self) -> Option<String> {
+        device::root_partuuid().as_ref().map(crate::rootcfg::bytes_to_guid)
+    }
+
+    fn disk_write_allow(&self, hwdesc: &OsHwDesc) -> Option<String> {
+        // redox-root.cfg decides; without it the NVIDIA Tegra194 boards (a shared NVMe with
+        // other operating systems on it) default to "no partition may be written".
+        if let Some(list) = &device::root_cfg().write_allow {
+            return Some(list.join(","));
+        }
+        if let OsHwDesc::DeviceTree(addr, _) = *hwdesc {
+            if let Ok(fdt) = unsafe { fdt::Fdt::from_ptr(addr as *const u8) } {
+                let tegra194 = fdt
+                    .root()
+                    .compatible()
+                    .all()
+                    .any(|c| c.starts_with("nvidia,tegra194"));
+                if tegra194 {
+                    return Some(String::new());
+                }
+            }
+        }
+        None
     }
 
     fn hwdesc(&self) -> OsHwDesc {

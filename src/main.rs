@@ -20,6 +20,7 @@ use self::os::{Os, OsHwDesc, OsKey, OsMemoryEntry, OsMemoryKind, OsVideoMode};
 
 #[macro_use]
 mod os;
+mod rootcfg;
 
 mod arch;
 mod editor;
@@ -646,6 +647,13 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
             writeln!(w, "REDOXFS_BLOCK={:016x}", 0).unwrap();
         } else {
             writeln!(w, "REDOXFS_BLOCK={:016x}", fs.block).unwrap();
+        }
+        if let Some(guid) = os.root_partuuid() {
+            writeln!(w, "REDOXFS_PARTUUID={guid}").unwrap();
+        }
+        if let Some(allow) = os.disk_write_allow(&hwdesc) {
+            // Write fence of the storage drivers; empty = no partition may be written.
+            writeln!(w, "DISK_WRITE_ALLOW={allow}").unwrap();
         }
         write!(w, "REDOXFS_UUID=").unwrap();
         for i in 0..fs.header.uuid().len() {
