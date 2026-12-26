@@ -293,8 +293,8 @@ impl Os for OsEfi {
         Err(syscall::Error::new(syscall::ENOENT))
     }
 
-    fn rng_seed(&self, out: &mut [u8]) -> bool {
-        rng::firmware_random(out).is_some()
+    fn rng_seed(&self, out: &mut [u8]) -> Option<bool> {
+        rng::firmware_random(out)
     }
 
     fn root_partuuid(&self) -> Option<String> {

@@ -30,9 +30,11 @@ struct EfiRng {
 
 /// Fill `out` from the firmware's raw-entropy source. None if there is no protocol, no raw
 /// algorithm or the call fails (nothing is used then).
-pub fn firmware_random(out: &mut [u8]) -> Option<()> {
+/// Some(true): raw/TRNG entropy, may be credited. Some(false): the protocol's default algorithm,
+/// of unknown quality (edk2-nvidia falls back to a timer based generator), mixed in but never credited.
+pub fn firmware_random(out: &mut [u8]) -> Option<bool> {
     if smccc_probe(out) {
-        return Some(());
+        return Some(true);
     }
     let mut interface = 0usize;
     let status =
@@ -56,10 +58,19 @@ pub fn firmware_random(out: &mut [u8]) -> Option<()> {
         unsafe { ((*rng).get_rng)(rng, &RNG_ALGORITHM_RAW, out.len(), out.as_mut_ptr()) };
     if status == Status::SUCCESS {
         println!("RNG: {} bytes of raw entropy", out.len());
-        Some(())
+        Some(true)
     } else {
         println!("RNG: raw algorithm not available ({:?})", status);
-        None
+        // Default algorithm (NULL GUID pointer): extra mix-in only, never counted as entropy.
+        let status =
+            unsafe { ((*rng).get_rng)(rng, core::ptr::null(), out.len(), out.as_mut_ptr()) };
+        if status == Status::SUCCESS {
+            println!("RNG: {} bytes from the default algorithm (not credited)", out.len());
+            Some(false)
+        } else {
+            println!("RNG: default algorithm failed ({:?})", status);
+            None
+        }
     }
 }
 

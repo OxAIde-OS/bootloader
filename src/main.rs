@@ -655,12 +655,13 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
         // password); the seed is wiped by its reader. Not set when the firmware has no RNG.
         {
             let mut seed = [0u8; RNG_SEED_BYTES];
-            if os.rng_seed(&mut seed) {
+            if let Some(credited) = os.rng_seed(&mut seed) {
                 let page = os.alloc_zeroed_page_aligned(PAGE_SIZE);
                 if !page.is_null() {
                     unsafe { core::ptr::copy_nonoverlapping(seed.as_ptr(), page, RNG_SEED_BYTES) };
                     writeln!(w, "RNG_SEED_ADDR={:016x}", page as usize).unwrap();
                     writeln!(w, "RNG_SEED_SIZE={:016x}", RNG_SEED_BYTES).unwrap();
+                    writeln!(w, "RNG_SEED_CREDITED={}", credited as u8).unwrap();
                 }
             }
             seed.fill(0);
