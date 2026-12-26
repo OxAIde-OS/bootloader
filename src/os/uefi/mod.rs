@@ -28,6 +28,7 @@ mod display;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 pub mod dtb;
 mod memory_map;
+mod rng;
 mod video_mode;
 
 #[cfg(target_arch = "riscv64")]
@@ -290,6 +291,10 @@ impl Os for OsEfi {
 
         log::warn!("No RedoxFS partitions found");
         Err(syscall::Error::new(syscall::ENOENT))
+    }
+
+    fn rng_seed(&self, out: &mut [u8]) -> bool {
+        rng::firmware_random(out).is_some()
     }
 
     fn root_partuuid(&self) -> Option<String> {

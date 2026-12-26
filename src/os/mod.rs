@@ -104,6 +104,11 @@ pub trait Os {
 
     fn hwdesc(&self) -> OsHwDesc;
 
+    /// Fill `out` with random bytes from the platform (UEFI: EFI_RNG_PROTOCOL). False: none available.
+    fn rng_seed(&self, _out: &mut [u8]) -> bool {
+        false
+    }
+
     /// GPT partition GUID (text) the root filesystem was read from, if it came from a named
     /// partition (`redox-root.cfg`): passed on as `REDOXFS_PARTUUID`.
     fn root_partuuid(&self) -> Option<alloc::string::String> {

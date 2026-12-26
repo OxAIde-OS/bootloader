@@ -29,6 +29,9 @@ mod serial_16550;
 
 const KIBI: usize = 1024;
 const MIBI: usize = KIBI * KIBI;
+/// Firmware entropy handed to randd (RNG_SEED_ADDR/SIZE).
+const RNG_SEED_BYTES: usize = 64;
+const PAGE_SIZE: usize = 4096;
 
 //TODO: allocate this in a more reasonable manner
 static mut AREAS: [OsMemoryEntry; 1024] = [OsMemoryEntry {
@@ -647,6 +650,20 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
             writeln!(w, "REDOXFS_BLOCK={:016x}", 0).unwrap();
         } else {
             writeln!(w, "REDOXFS_BLOCK={:016x}", fs.block).unwrap();
+        }
+        // Firmware entropy for randd: a page the kernel's userspace maps (like the redoxfs
+        // password); the seed is wiped by its reader. Not set when the firmware has no RNG.
+        {
+            let mut seed = [0u8; RNG_SEED_BYTES];
+            if os.rng_seed(&mut seed) {
+                let page = os.alloc_zeroed_page_aligned(PAGE_SIZE);
+                if !page.is_null() {
+                    unsafe { core::ptr::copy_nonoverlapping(seed.as_ptr(), page, RNG_SEED_BYTES) };
+                    writeln!(w, "RNG_SEED_ADDR={:016x}", page as usize).unwrap();
+                    writeln!(w, "RNG_SEED_SIZE={:016x}", RNG_SEED_BYTES).unwrap();
+                }
+            }
+            seed.fill(0);
         }
         if let Some(guid) = os.root_partuuid() {
             writeln!(w, "REDOXFS_PARTUUID={guid}").unwrap();
