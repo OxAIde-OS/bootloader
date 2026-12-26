@@ -1,7 +1,7 @@
 //! Build IDs of the kernel and the initfs, for the try-boot id.
 //!
 //! * kernel: the plain string `KBUILDID=<id>` embedded in the image (`sys/build_id.rs` in the kernel);
-//! * initfs: the file `etc/build_id` inside the initfs image (Makefile of base), found by walking the initfs
+//! * initfs: the file `etc/build-id` (older images: `etc/build_id`) inside the initfs image (Makefile of base), found by walking the initfs
 //!   index (header, inode table, directory entries) so that only a few pages of the (large) image are read.
 //!
 //! Everything works on a `read(offset, buf) -> bytes read` callback and never allocates more than a chunk, so it
@@ -90,7 +90,7 @@ fn lookup(read: &mut ReadFn<'_>, table: u64, count: u64, dir: u64, name: &[u8]) 
     None
 }
 
-/// Contents of `etc/build_id` (first line) of an initfs image.
+/// Contents of `etc/build-id`, else `etc/build_id` (first line) of an initfs image.
 pub fn initfs_build_id(read: &mut ReadFn<'_>) -> Option<String> {
     let h = read_exact(read, 0, HEADER_LEN)?;
     if &h[0..8] != b"RedoxFtw" {
@@ -100,7 +100,8 @@ pub fn initfs_build_id(read: &mut ReadFn<'_>) -> Option<String> {
     let root = le16(&h[22..24]);
     let count = le16(&h[24..26]);
     let etc = lookup(read, table, count, root, b"etc")?;
-    let file = lookup(read, table, count, etc, b"build_id")?;
+    // `etc/build-id` is the common name (OxAIde-OS/base#44); `etc/build_id` is what older initfs images carry
+    let file = lookup(read, table, count, etc, b"build-id").or_else(|| lookup(read, table, count, etc, b"build_id"))?;
     if file >= count {
         return None;
     }

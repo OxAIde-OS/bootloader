@@ -398,7 +398,7 @@ fn file_size<D: redoxfs::Disk>(fs: &mut redoxfs::FileSystem<D>, path: &str) -> R
     .map_err(|e| e.errno)
 }
 
-/// Build ID embedded in a kernel (`KBUILDID=`) or initfs (`etc/build_id`) file, if it has one.
+/// Build ID embedded in a kernel (`KBUILDID=`) or initfs (`etc/build-id`, else `etc/build_id`) file, if it has one.
 fn file_build_id<D: redoxfs::Disk>(
     fs: &mut redoxfs::FileSystem<D>,
     path: &str,
