@@ -480,12 +480,15 @@ fn elf_entry(data: &[u8]) -> (u64, bool) {
     }
 }
 
+// Per-build ID (OxAIde-OS/bootloader#4): the banner line below is a plain string in the EFI file, so
+// `grep -a "Bootloader build id"` finds the ID without running it.
 fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
     println!(
         "Redox OS Bootloader {} on {}",
         env!("CARGO_PKG_VERSION"),
         os.name()
     );
+    println!("Bootloader build id {}", env!("BL_BUILD_ID"));
 
     let hwdesc = os.hwdesc();
     println!("Hardware descriptor: {:x?}", hwdesc);
@@ -647,6 +650,8 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
         } else {
             writeln!(w, "REDOXFS_BLOCK={:016x}", fs.block).unwrap();
         }
+        // Per-build ID of this bootloader (OxAIde-OS/bootloader#4); init prints it in the boot summary.
+        writeln!(w, "BOOT_BL_ID={}", env!("BL_BUILD_ID")).unwrap();
         write!(w, "REDOXFS_UUID=").unwrap();
         for i in 0..fs.header.uuid().len() {
             if i == 4 || i == 6 || i == 8 || i == 10 {
