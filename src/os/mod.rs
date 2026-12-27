@@ -104,6 +104,27 @@ pub trait Os {
 
     fn hwdesc(&self) -> OsHwDesc;
 
+    /// Boot-try counter (persistent firmware variable): how often the staged
+    /// initfs.try/kernel.try with this identity was started. 0 when unknown.
+    fn boot_try_state(&self) -> (u64, u32) {
+        (0, 0)
+    }
+
+    fn set_boot_try_state(&self, _id: u64, _count: u32) {}
+
+    /// Raw (GetVariable, SetVariable) status codes of the last try-boot state access.
+    fn boot_try_status(&self) -> (usize, usize) {
+        (0, 0)
+    }
+
+    /// Keep the try-boot text visible for a moment.
+    fn boot_try_pause(&self) {}
+
+    /// Memory the OS could still hand out (bytes), if the firmware can tell.
+    fn free_memory(&self) -> Option<u64> {
+        None
+    }
+
     fn video_outputs(&self) -> usize;
     fn video_modes(&self, output_i: usize) -> Self::V;
     fn set_video_mode(&self, output_i: usize, mode: &mut OsVideoMode);
