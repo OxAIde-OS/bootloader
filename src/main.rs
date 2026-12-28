@@ -382,6 +382,24 @@ enum Filetype {
     Elf,
     Initfs,
 }
+/// Size of a file on the RedoxFS, if it exists.
+fn file_size<D: redoxfs::Disk>(fs: &mut redoxfs::FileSystem<D>, path: &str) -> Result<Option<u64>, i32> {
+    fs.tx(|tx| {
+        let mut node: Option<TreeData<Node>> = None;
+        for component in path.split('/') {
+            let parent = node
+                .as_ref()
+                .map_or(redoxfs::TreePtr::root(), |node: &TreeData<Node>| node.ptr());
+            match tx.find_node(parent, component) {
+                Ok(found) => node = Some(found),
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok(node.map(|node| node.data().size()))
+    })
+    .map_err(|e| e.errno)
+}
+
 fn load_to_memory<O: Os>(
     os: &O,
     fs: &mut redoxfs::FileSystem<O::D>,
@@ -530,6 +548,25 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
     let live_opt = if live {
         let size = fs.header.size();
 
+        // Refuse early (and say why) when the root cannot be loaded into RAM:
+        // e.g. the live entry found the multi-GiB root instead of a small
+        // REDOX-RECOVERY partition.
+        const LIVE_HEADROOM: u64 = 768 * MIBI as u64;
+        if let Some(free) = os.free_memory() {
+            if size.saturating_add(LIVE_HEADROOM) > free {
+                println!();
+                println!(
+                    "live: this RedoxFS is {} MiB but only {} MiB of memory is free",
+                    size / MIBI as u64,
+                    free / MIBI as u64
+                );
+                println!("live: need the size plus {} MiB for the system.", LIVE_HEADROOM / MIBI as u64);
+                println!("live: create a small GPT partition named REDOX-RECOVERY");
+                println!("live: holding a RedoxFS image, or boot the non-live entry.");
+                panic!("live image does not fit in memory");
+            }
+        }
+
         print!("live: 0/{} MiB", size / MIBI as u64);
 
         let ptr = os.alloc_zeroed_page_aligned(size as usize);
@@ -583,8 +620,52 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
         None
     };
 
+    // Try-boot: usr/lib/boot/{kernel,initfs}.try are preferred ONCE. The attempt is counted in a
+    // firmware variable (keyed by the staged files' sizes); a try that does not reach userspace
+    // (which then deletes the .try files, see sp3-boot-promote) is not started a second time and
+    // the stable kernel/initfs boot instead.
+    let try_kernel_res = file_size(&mut fs, "usr/lib/boot/kernel.try");
+    let try_initfs_res = file_size(&mut fs, "usr/lib/boot/initfs.try");
+    let try_kernel_size = try_kernel_res.clone().ok().flatten();
+    let try_initfs_size = try_initfs_res.clone().ok().flatten();
+    let fmt_size = |r: &Result<Option<u64>, i32>| match r {
+        Ok(Some(n)) => alloc::format!("{n}"),
+        Ok(None) => alloc::string::String::from("none"),
+        Err(e) => alloc::format!("err{e}"),
+    };
+    let mut diag_id = 0u64;
+    let mut diag_stored = (0u64, 0u32);
+    let mut try_active = false;
+    if try_kernel_size.is_some() || try_initfs_size.is_some() {
+        let id = try_kernel_size.unwrap_or(0).rotate_left(32) ^ try_initfs_size.unwrap_or(0) ^ 0x5bd1_e995;
+        let (stored_id, count) = os.boot_try_state();
+        diag_id = id;
+        diag_stored = (stored_id, count);
+        let count = if stored_id == id { count } else { 0 };
+        if count < 1 {
+            os.set_boot_try_state(id, count + 1);
+            try_active = true;
+            println!("boot try: starting the staged kernel/initfs (.try), attempt {}", count + 1);
+        } else {
+            println!("boot try: the staged .try files were already started once without success: booting the stable ones");
+        }
+        os.boot_try_pause();
+    } else if os.boot_try_state() != (0, 0) {
+        os.set_boot_try_state(0, 0);
+    }
+    let kernel_path = if try_active && try_kernel_size.is_some() {
+        "usr/lib/boot/kernel.try"
+    } else {
+        "usr/lib/boot/kernel"
+    };
+    let initfs_path = if try_active && try_initfs_size.is_some() {
+        "usr/lib/boot/initfs.try"
+    } else {
+        "usr/lib/boot/initfs"
+    };
+
     let (kernel, kernel_entry) = {
-        let kernel = load_to_memory(os, &mut fs, "usr/lib/boot/kernel", Filetype::Elf);
+        let kernel = load_to_memory(os, &mut fs, kernel_path, Filetype::Elf);
         let (kernel_entry, kernel_64bit) = elf_entry(kernel);
         unsafe {
             KERNEL_64BIT = kernel_64bit;
@@ -593,7 +674,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
     };
 
     let (bootstrap_size, bootstrap_base) = {
-        let initfs_slice = load_to_memory(os, &mut fs, "usr/lib/boot/initfs", Filetype::Initfs);
+        let initfs_slice = load_to_memory(os, &mut fs, initfs_path, Filetype::Initfs);
 
         let memory = unsafe {
             let total_size = initfs_slice.len().next_multiple_of(4096);
@@ -679,6 +760,27 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
             unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) c) };
             let bit = ((c >> 6) ^ (c >> 11) ^ (c >> 17) ^ (c >> 23)) & 1;
             writeln!(w, "TLB_IPI={}", bit).unwrap();
+        }
+
+        {
+            let (get_st, set_st) = os.boot_try_status();
+            writeln!(
+                w,
+                "BOOT_TRY_DIAG=k={} i={} id={:x} stored={:x}/{} get={:#x} set={:#x} active={}",
+                fmt_size(&try_kernel_res),
+                fmt_size(&try_initfs_res),
+                diag_id,
+                diag_stored.0,
+                diag_stored.1,
+                get_st,
+                set_st,
+                try_active as u8
+            )
+            .unwrap();
+        }
+        if try_active {
+            // userspace (sp3-boot-promote) reads this from /scheme/sys/env
+            writeln!(w, "BOOT_TRY=1").unwrap();
         }
 
         #[cfg(target_os = "uefi")]
