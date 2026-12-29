@@ -1,6 +1,6 @@
 use core::ptr;
-use log::error;
-use uefi::status::Status;
+use log::{error, warn};
+use uefi::{graphics::{GraphicsOutputModeInfo, GraphicsPixelFormat}, status::Status};
 
 use crate::os::OsVideoMode;
 use crate::os::uefi::display::Output;
@@ -48,10 +48,38 @@ impl Iterator for VideoModeIter {
                     stride,
                     // Base is retrieved later by setting the mode
                     base: 0,
+                    rgbx: pixel_format_is_rgbx(&mode),
                 });
             }
         }
 
         None
+    }
+}
+
+/// True when the GOP framebuffer holds R,G,B,X bytes. BGRX is the default
+/// (and the fallback for BitMask modes that are neither, and for BltOnly).
+pub fn pixel_format_is_rgbx(info: &GraphicsOutputModeInfo) -> bool {
+    match info.PixelFormat {
+        GraphicsPixelFormat::PixelRedGreenBlueReserved8BitPerColor => true,
+        GraphicsPixelFormat::PixelBlueGreenRedReserved8BitPerColor => false,
+        GraphicsPixelFormat::PixelBitMask => {
+            let m = &info.PixelInformation;
+            if m.RedMask == 0x0000_00FF && m.GreenMask == 0x0000_FF00 && m.BlueMask == 0x00FF_0000 {
+                true
+            } else {
+                if !(m.RedMask == 0x00FF_0000 && m.GreenMask == 0x0000_FF00 && m.BlueMask == 0x0000_00FF) {
+                    warn!(
+                        "GOP BitMask r={:#x} g={:#x} b={:#x} is not 8-bit RGB/BGR, assuming BGRX",
+                        m.RedMask, m.GreenMask, m.BlueMask
+                    );
+                }
+                false
+            }
+        }
+        other => {
+            warn!("GOP pixel format {:?} has no linear framebuffer, assuming BGRX", other);
+            false
+        }
     }
 }

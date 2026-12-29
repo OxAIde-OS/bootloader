@@ -140,6 +140,7 @@ impl Iterator for VideoModeIter {
                     height,
                     stride,
                     base: mode_info.physbaseptr as u64,
+                    rgbx: false,
                 });
             } else {
                 error!("Failed to read VBE mode 0x{:04X} info: 0x{:04X}", mode, {

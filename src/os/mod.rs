@@ -81,6 +81,8 @@ pub struct OsVideoMode {
     pub height: u32,
     pub stride: u32,
     pub base: u64,
+    /// Framebuffer pixel bytes are R,G,B,X (instead of B,G,R,X) in memory.
+    pub rgbx: bool,
 }
 
 pub trait Os {

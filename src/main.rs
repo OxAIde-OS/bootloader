@@ -814,11 +814,22 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
                     writeln!(w, "FRAMEBUFFER_WIDTH={:016x}", mode.width).unwrap();
                     writeln!(w, "FRAMEBUFFER_HEIGHT={:016x}", mode.height).unwrap();
                     writeln!(w, "FRAMEBUFFER_STRIDE={:016x}", mode.stride).unwrap();
+                    writeln!(
+                        w,
+                        "FRAMEBUFFER_FORMAT={}",
+                        if mode.rgbx { "rgbx" } else { "bgrx" }
+                    )
+                    .unwrap();
                 } else {
                     writeln!(
                         w,
-                        "FRAMEBUFFER{}={:#x},{},{},{}",
-                        output_i, mode.base, mode.width, mode.height, mode.stride,
+                        "FRAMEBUFFER{}={:#x},{},{},{}{}",
+                        output_i,
+                        mode.base,
+                        mode.width,
+                        mode.height,
+                        mode.stride,
+                        if mode.rgbx { ",rgbx" } else { "" },
                     )
                     .unwrap();
                 }

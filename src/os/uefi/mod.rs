@@ -17,7 +17,7 @@ use self::{
     device::{device_path_to_string, disk_device_priority},
     disk::DiskOrFileEfi,
     display::{EdidActive, Output},
-    video_mode::VideoModeIter,
+    video_mode::{pixel_format_is_rgbx, VideoModeIter},
 };
 
 mod acpi;
@@ -393,6 +393,7 @@ impl Os for OsEfi {
         mode.width = output.0.Mode.Info.HorizontalResolution;
         mode.height = output.0.Mode.Info.VerticalResolution;
         mode.base = output.0.Mode.FrameBufferBase as u64;
+        mode.rgbx = pixel_format_is_rgbx(output.0.Mode.Info);
     }
 
     fn best_resolution(&self, output_i: usize) -> Option<(u32, u32)> {
